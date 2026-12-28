@@ -13,18 +13,20 @@ import (
 // usageTailLimit 是响应尾部扫描缓冲的上限（字节）。
 //
 // 说明：
-//   OpenAI 兼容协议把 usage 放在响应末尾：非流式是 JSON 体的最后一段，
-//   流式是 [DONE] 之前的那一帧。因此只需保留尾部若干字节即可取到真实用量，
-//   无需为统计而把整个响应体留在内存里。
+//
+//	OpenAI 兼容协议把 usage 放在响应末尾：非流式是 JSON 体的最后一段，
+//	流式是 [DONE] 之前的那一帧。因此只需保留尾部若干字节即可取到真实用量，
+//	无需为统计而把整个响应体留在内存里。
 const usageTailLimit = 32 << 10
 
 // usageHeadLimit 是响应头部缓冲的上限（字节）。
 //
 // 说明：
-//   OpenAI 兼容响应里的 "model" 字段位于 JSON 体开头
-//   （非流式）或第一帧（流式），因此需要保留响应头部若干字节，
-//   才能拿到上游真实返回的模型标识——它可能与请求时的模型名不同
-//   （模型名映射 / Fallback 场景）。
+//
+//	OpenAI 兼容响应里的 "model" 字段位于 JSON 体开头
+//	（非流式）或第一帧（流式），因此需要保留响应头部若干字节，
+//	才能拿到上游真实返回的模型标识——它可能与请求时的模型名不同
+//	（模型名映射 / Fallback 场景）。
 const usageHeadLimit = 4 << 10
 
 // usageWriter 包装响应写入器，用于采集 Token 用量与首字节时刻。
@@ -99,7 +101,8 @@ func (w *usageWriter) appendTail(b []byte) {
 // - b: [[]byte] 新数据
 //
 // 说明：
-//   头部缓冲只保留响应最初的一段内容，用于提取 model 字段。
+//
+//	头部缓冲只保留响应最初的一段内容，用于提取 model 字段。
 func (w *usageWriter) appendHead(b []byte) {
 	if len(w.head) >= usageHeadLimit {
 		return
@@ -120,9 +123,10 @@ func (w *usageWriter) appendHead(b []byte) {
 // - [string] 模型名，未找到返回空串
 //
 // 说明：
-//   请求时的模型名可能是映射别名（如 "eatc-main"），
-//   上游实际服务的模型（如 "gpt-4o"）只有在响应里才有。
-//   成本核算必须用真实模型对应的价格，否则会算错账。
+//
+//	请求时的模型名可能是映射别名（如 "eatc-main"），
+//	上游实际服务的模型（如 "gpt-4o"）只有在响应里才有。
+//	成本核算必须用真实模型对应的价格，否则会算错账。
 func extractResponseModel(raw []byte) string {
 	idx := bytes.Index(raw, []byte(`"model"`))
 	if idx < 0 {
@@ -184,9 +188,10 @@ type usagePayload struct {
 // - [usageResult] 解析出的用量，Found 为 false 表示未找到 usage
 //
 // 说明：
-//   采用「定位 usage 键 → 大括号配对 → 解析该子对象」的方式，
-//   而非对整个响应体做 JSON 反序列化。这样对 SSE 与非流式 JSON 通用，
-//   且不受嵌套结构影响。
+//
+//	采用「定位 usage 键 → 大括号配对 → 解析该子对象」的方式，
+//	而非对整个响应体做 JSON 反序列化。这样对 SSE 与非流式 JSON 通用，
+//	且不受嵌套结构影响。
 func extractUsage(raw []byte) usageResult {
 	idx := bytes.Index(raw, []byte(`"usage"`))
 	if idx < 0 {
@@ -252,8 +257,9 @@ func extractUsage(raw []byte) usageResult {
 // internalDetailHeader 是承载上游错误原始细节的内部响应头。
 //
 // 说明：
-//   仅用于把上游原始错误信息带到服务端日志，
-//   会在回传客户端前被 filterInternalHeaders 剔除。
+//
+//	仅用于把上游原始错误信息带到服务端日志，
+//	会在回传客户端前被 filterInternalHeaders 剔除。
 const internalDetailHeader = "X-Eatc-Internal-Detail"
 
 // sanitizeErrorBody 清洗上游错误响应体中的内部实现细节。
@@ -262,19 +268,20 @@ const internalDetailHeader = "X-Eatc-Internal-Detail"
 // - resp: [*http.Response] 上游响应
 //
 // 说明：
-//   LiteLLM 在异常时会把内部细节拼进 error.message，例如：
-//     "litellm.Timeout: APITimeoutError - Request timed out.
-//      timeout value=5.0 ... Deployment Info: request_timeout: None
-//      ... LiteLLM: model group 'eatc-timeout' failed ..."
-//   这些内容包含超时配置值、模型组名、组件内部字段名，
-//   对调用方无用，还泄漏了内部拓扑。
 //
-//   处理方式：保留 OpenAI 兼容的错误形状（error.type / error.code /
-//   error.message），但把 message 换成按 HTTP 状态码归类的简洁描述。
-//   原始细节只写进网关日志，不返回给业务方。
+//	LiteLLM 在异常时会把内部细节拼进 error.message，例如：
+//	  "litellm.Timeout: APITimeoutError - Request timed out.
+//	   timeout value=5.0 ... Deployment Info: request_timeout: None
+//	   ... LiteLLM: model group 'eatc-timeout' failed ..."
+//	这些内容包含超时配置值、模型组名、组件内部字段名，
+//	对调用方无用，还泄漏了内部拓扑。
 //
-//   IMPORTANT: 只对 4xx/5xx 且 Content-Type 为 JSON 的响应生效。
-//   成功响应与流式响应一律不动。
+//	处理方式：保留 OpenAI 兼容的错误形状（error.type / error.code /
+//	error.message），但把 message 换成按 HTTP 状态码归类的简洁描述。
+//	原始细节只写进网关日志，不返回给业务方。
+//
+//	IMPORTANT: 只对 4xx/5xx 且 Content-Type 为 JSON 的响应生效。
+//	成功响应与流式响应一律不动。
 func sanitizeErrorBody(resp *http.Response) {
 	if resp == nil || resp.Body == nil {
 		return
@@ -395,12 +402,13 @@ func extractModelName(raw []byte) string {
 // - [int] 声明的最大输出 Token 数，未声明时为 0
 //
 // 说明：
-//   OpenAI 兼容协议里这个字段有两个名字：max_tokens（传统）
-//   与 max_completion_tokens（新推理模型）。两个都认。
+//
+//	OpenAI 兼容协议里这个字段有两个名字：max_tokens（传统）
+//	与 max_completion_tokens（新推理模型）。两个都认。
 func extractMaxTokens(raw []byte) int {
 	var payload struct {
-		MaxTokens            int `json:"max_tokens"`
-		MaxCompletionTokens  int `json:"max_completion_tokens"`
+		MaxTokens           int `json:"max_tokens"`
+		MaxCompletionTokens int `json:"max_completion_tokens"`
 	}
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return 0
@@ -414,8 +422,9 @@ func extractMaxTokens(raw []byte) int {
 // requestScope 承载单次请求的可采集元信息。
 //
 // 说明：
-//   ReverseProxy 内部会克隆请求对象，Director 与 ServeHTTP 之间
-//   无法直接共享局部变量，因此通过 context 传递。
+//
+//	ReverseProxy 内部会克隆请求对象，Director 与 ServeHTTP 之间
+//	无法直接共享局部变量，因此通过 context 传递。
 type requestScope struct {
 	// model 是本次请求的模型名，用于 Token 指标的维度标签。
 	model string
@@ -447,6 +456,14 @@ type requestScope struct {
 	// 外层转发循环结束后读它作为最终 attempt_count 上报——
 	// 修复此前「值传递导致计数恒为 1」的缺陷。
 	attemptCount int
+	// deployment 是本次请求实际命中的部署名，空表示未解析到。
+	//
+	// 说明：与 attemptCount 同理，必须挂在指针作用域上。
+	// 此前 attemptForward 把归因信息写进值拷贝的 base，
+	// 写入在函数返回时即丢失，遥测里的 deployment/provider 恒为空。
+	deployment string
+	// provider 是本次请求实际命中的供应商标识，空表示未解析到。
+	provider string
 }
 
 // 默认输出 Token 预估值。
@@ -461,8 +478,9 @@ const defaultMaxTokensReserve = 1024
 // - r: [*http.Request] 待转发的请求
 //
 // 说明：
-//   读取请求体后会原样还原，不影响后续转发。
-//   非 JSON 或解析失败时静默跳过，模型名退化为 unknown。
+//
+//	读取请求体后会原样还原，不影响后续转发。
+//	非 JSON 或解析失败时静默跳过，模型名退化为 unknown。
 //
 // IMPORTANT: 必须在额度预占之前调用。
 // 预占额度要按输入量与输出余量估算，这些信息只在请求体里，

@@ -13,9 +13,10 @@ import (
 // TestBlocklistApplyAndLookup 验证名单应用后能按 (租户, slug) 命中。
 //
 // 使用示例：
-//   表 := NewTable()
-//   表.Apply(&Blocklist{Entries: []Entry{{TenantID: 1, Slug: "planner"}}})
-//   _, ok := 表.Lookup(1, "planner") // ok 为 true
+//
+//	表 := NewTable()
+//	表.Apply(&Blocklist{Entries: []Entry{{TenantID: 1, Slug: "planner"}}})
+//	_, ok := 表.Lookup(1, "planner") // ok 为 true
 func TestBlocklistApplyAndLookup(t *testing.T) {
 	table := NewTable()
 	table.Apply(&Blocklist{
@@ -43,8 +44,9 @@ func TestBlocklistApplyAndLookup(t *testing.T) {
 // A 企业禁用 slug='planner'，B 企业同名智能体必须仍然放行。
 //
 // 使用示例：
-//   表.Apply(&Blocklist{Entries: []Entry{{TenantID: 1, Slug: "planner"}}})
-//   _, ok := 表.Lookup(2, "planner") // ok 必须为 false
+//
+//	表.Apply(&Blocklist{Entries: []Entry{{TenantID: 1, Slug: "planner"}}})
+//	_, ok := 表.Lookup(2, "planner") // ok 必须为 false
 func TestBlocklistCrossTenantIsolation(t *testing.T) {
 	table := NewTable()
 	table.Apply(&Blocklist{

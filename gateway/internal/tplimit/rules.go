@@ -86,23 +86,6 @@ func escapeSegment(s string) string {
 	return r.Replace(s)
 }
 
-// minNonZero 返回两者中较小的非零值；两者全为 0 时返回 0。
-//
-// 说明：0 表示「未设置」，不参与取小。
-// 若直接用 min(0, 100) 会把「未设置」误当成「限制为 0」。
-func minNonZero(a, b int) int {
-	switch {
-	case a <= 0:
-		return b
-	case b <= 0:
-		return a
-	case a < b:
-		return a
-	default:
-		return b
-	}
-}
-
 // dimensionOf 构造限流键维度段。
 //
 // 参数说明：

@@ -1,14 +1,14 @@
 // Package redisx 提供 Redis 客户端的窄接口封装与脚本执行能力。
 //
 // 设计目标：
-//   1. 额度层的正确性依赖 Lua 脚本的原子性，因此脚本执行必须
-//      走 EVALSHA（服务端缓存）而不是每次传全文 EVAL。
-//   2. 脚本在 Redis 重启或 SCRIPT FLUSH 后会丢失，
-//      必须能自愈（NOSCRIPT → 重新 LOAD → 重试）。
-//   3. 客户端不缓存——每次用本次传入的 client 执行。
-//      缓存客户端在重连/故障切换后会一直打到旧实例，
-//      导致「新实例没有该脚本」每次都 NOSCRIPT，更糟的是
-//      数据写到旧连接指向的实例。
+//  1. 额度层的正确性依赖 Lua 脚本的原子性，因此脚本执行必须
+//     走 EVALSHA（服务端缓存）而不是每次传全文 EVAL。
+//  2. 脚本在 Redis 重启或 SCRIPT FLUSH 后会丢失，
+//     必须能自愈（NOSCRIPT → 重新 LOAD → 重试）。
+//  3. 客户端不缓存——每次用本次传入的 client 执行。
+//     缓存客户端在重连/故障切换后会一直打到旧实例，
+//     导致「新实例没有该脚本」每次都 NOSCRIPT，更糟的是
+//     数据写到旧连接指向的实例。
 package redisx
 
 import (
@@ -104,7 +104,7 @@ func NewClient(opts Options) (*Client, error) {
 	defer cancel()
 	if err := universal.Ping(ctx).Err(); err != nil {
 		_ = universal.Close()
-		return nil, fmt.Errorf("%w: 探活失败: %v", ErrUnavailable, err)
+		return nil, fmt.Errorf("%w: 探活失败: %w", ErrUnavailable, err)
 	}
 
 	return &Client{UniversalClient: universal}, nil

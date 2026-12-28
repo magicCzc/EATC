@@ -192,19 +192,18 @@ func (l *Limiter) checkDimension(
 	if err != nil {
 		return CheckResult{}, err
 	}
-	return parseCheckReply(res, limit)
+	return parseCheckReply(res)
 }
 
 // parseCheckReply 解析 check 模式的脚本返回值。
 //
 // 参数说明：
 //   - res: [interface{}] 脚本返回（int64 或 []interface{}）
-//   - limit: [int] 维度上限（结果记录用）
 //
 // 返回说明：
 //   - [CheckResult] 解析结果
 //   - [error] 返回形态异常时的错误
-func parseCheckReply(res interface{}, limit int) (CheckResult, error) {
+func parseCheckReply(res interface{}) (CheckResult, error) {
 	switch v := res.(type) {
 	case int64:
 		if v == ScriptOK {
@@ -242,10 +241,10 @@ func parseCheckReply(res interface{}, limit int) (CheckResult, error) {
 //   - [CheckResult] 检查结果
 //
 // 决策顺序：
-//   1. consumer 无规则 → 放行（不在管控范围）；
-//   2. 组织链上逐条限制：deny 命中 → 拒绝；
-//   3. 每条限制按其 Subject 维度检查 TPM/RPM 窗口；
-//   4. Redis 不可用 → 按 failOpen 决定放行或拒绝。
+//  1. consumer 无规则 → 放行（不在管控范围）；
+//  2. 组织链上逐条限制：deny 命中 → 拒绝；
+//  3. 每条限制按其 Subject 维度检查 TPM/RPM 窗口；
+//  4. Redis 不可用 → 按 failOpen 决定放行或拒绝。
 //
 // 说明：
 //
@@ -428,12 +427,12 @@ func (l *Limiter) Settle(
 		}
 		dim := dimensionOf(lim.Subject, modelFor(lim.ModelSlug, model))
 		if lim.TPMLimit > 0 {
-			if _, err := l.execSettle(ctx, ns, dim, "tpm", lim.TPMLimit, requestID, tokens); err != nil {
+			if err := l.execSettle(ctx, ns, dim, "tpm", lim.TPMLimit, requestID, tokens); err != nil {
 				return err
 			}
 		}
 		if lim.RPMLimit > 0 {
-			if _, err := l.execSettle(ctx, ns, dim, "rpm", lim.RPMLimit, requestID, 1); err != nil {
+			if err := l.execSettle(ctx, ns, dim, "rpm", lim.RPMLimit, requestID, 1); err != nil {
 				return err
 			}
 		}
@@ -442,6 +441,9 @@ func (l *Limiter) Settle(
 }
 
 // execSettle 执行 settle 模式的脚本调用。
+//
+// 返回说明：
+//   - [error] 脚本执行失败时的错误
 func (l *Limiter) execSettle(
 	ctx context.Context,
 	ns string,
@@ -450,9 +452,9 @@ func (l *Limiter) execSettle(
 	limit int,
 	requestID string,
 	delta int64,
-) (CheckResult, error) {
+) error {
 	if limit <= 0 {
-		return CheckResult{Allowed: true}, nil
+		return nil
 	}
 	base := l.keyPrefix(ns) + dim.key() + ":" + dimTag
 	keys := []string{base + ":z", base + ":h"}
@@ -467,10 +469,10 @@ func (l *Limiter) execSettle(
 	}
 	res, err := windowScript.Run(ctx, l.client, keys, args...)
 	if err != nil {
-		return CheckResult{}, err
+		return err
 	}
 	if v, ok := res.(int64); ok && v == ScriptOK {
-		return CheckResult{}, nil
+		return nil
 	}
-	return CheckResult{}, fmt.Errorf("tplimit: settle 异常返回 %v", res)
+	return fmt.Errorf("tplimit: settle 异常返回 %v", res)
 }

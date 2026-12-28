@@ -96,9 +96,9 @@ func (s *RedisStore) Keys() *redisx.KeyBuilder {
 //
 // 说明：只用维度组合（主体|模型|类别）转义，不含命名空间前缀。
 // 两个原因：
-//   1. 索引成员格式是 <桶标识>|<幂等键>，
-//      桶标识里若含未转义的竖线，回收脚本按竖线拆分时会拆错位置。
-//   2. 命名空间已经在 key 前缀里，不必重复。
+//  1. 索引成员格式是 <桶标识>|<幂等键>，
+//     桶标识里若含未转义的竖线，回收脚本按竖线拆分时会拆错位置。
+//  2. 命名空间已经在 key 前缀里，不必重复。
 //
 // 参数说明：
 //   - scope: 作用域
@@ -167,7 +167,7 @@ func (s *RedisStore) Reserve(
 		cost, limit, idem, ttl, 0, tag)
 	if err != nil {
 		if redisx.IsUnavailable(err) {
-			return ReserveResult{}, fmt.Errorf("%w: %v", ErrRedisUnavailable, err)
+			return ReserveResult{}, fmt.Errorf("%w: %w", ErrRedisUnavailable, err)
 		}
 		return ReserveResult{}, fmt.Errorf("quota: 预占脚本执行失败: %w", err)
 	}
@@ -189,16 +189,16 @@ func (s *RedisStore) Reserve(
 		}, nil
 	case ScriptReserveExceeded:
 		return ReserveResult{
-			OK:        false,
-			Available: values[1],
+			OK:         false,
+			Available:  values[1],
 			RetryAfter: values[2],
 		}, fmt.Errorf("%w: 可用 %d, 需要 %d", ErrQuotaExceeded, values[1], cost)
 	case ScriptIdempotent:
 		return ReserveResult{
-			OK:        true,
+			OK:         true,
 			Idempotent: true,
-			Reserved:  cost,
-			Available: values[1],
+			Reserved:   cost,
+			Available:  values[1],
 		}, nil
 	case ScriptInvalid:
 		return ReserveResult{}, fmt.Errorf("%w: 预占脚本判定参数非法", ErrInvalidCost)
@@ -251,7 +251,7 @@ func (s *RedisStore) Settle(
 		actualCost, redisx.EscapeSegment(idemKey), ttl, tag)
 	if err != nil {
 		if redisx.IsUnavailable(err) {
-			return SettleResult{}, fmt.Errorf("%w: %v", ErrRedisUnavailable, err)
+			return SettleResult{}, fmt.Errorf("%w: %w", ErrRedisUnavailable, err)
 		}
 		return SettleResult{}, fmt.Errorf("quota: 结算脚本执行失败: %w", err)
 	}
@@ -325,7 +325,7 @@ func (s *RedisStore) Release(
 		redisx.EscapeSegment(idemKey), ttl, tag)
 	if err != nil {
 		if redisx.IsUnavailable(err) {
-			return fmt.Errorf("%w: %v", ErrRedisUnavailable, err)
+			return fmt.Errorf("%w: %w", ErrRedisUnavailable, err)
 		}
 		return fmt.Errorf("quota: 释放脚本执行失败: %w", err)
 	}
@@ -384,7 +384,7 @@ func (s *RedisStore) Reclaim(
 		0, limit, resvPrefix, ttl, tag)
 	if err != nil {
 		if redisx.IsUnavailable(err) {
-			return 0, 0, fmt.Errorf("%w: %v", ErrRedisUnavailable, err)
+			return 0, 0, fmt.Errorf("%w: %w", ErrRedisUnavailable, err)
 		}
 		return 0, 0, fmt.Errorf("quota: 回收脚本执行失败: %w", err)
 	}
@@ -471,7 +471,7 @@ func (s *RedisStore) ReserveChain(
 	res, err := reserveChainScript.Run(ctx, s.client, keys, args...)
 	if err != nil {
 		if redisx.IsUnavailable(err) {
-			return ReserveResult{}, fmt.Errorf("%w: %v", ErrRedisUnavailable, err)
+			return ReserveResult{}, fmt.Errorf("%w: %w", ErrRedisUnavailable, err)
 		}
 		return ReserveResult{}, fmt.Errorf("quota: 链路预占脚本执行失败: %w", err)
 	}
@@ -567,7 +567,7 @@ func (s *RedisStore) SettleChain(
 	res, err := settleChainScript.Run(ctx, s.client, keys, args...)
 	if err != nil {
 		if redisx.IsUnavailable(err) {
-			return SettleResult{}, fmt.Errorf("%w: %v", ErrRedisUnavailable, err)
+			return SettleResult{}, fmt.Errorf("%w: %w", ErrRedisUnavailable, err)
 		}
 		return SettleResult{}, fmt.Errorf("quota: 链路结算脚本执行失败: %w", err)
 	}
@@ -647,7 +647,7 @@ func (s *RedisStore) ReleaseChain(
 	res, err := releaseChainScript.Run(ctx, s.client, keys, args...)
 	if err != nil {
 		if redisx.IsUnavailable(err) {
-			return fmt.Errorf("%w: %v", ErrRedisUnavailable, err)
+			return fmt.Errorf("%w: %w", ErrRedisUnavailable, err)
 		}
 		return fmt.Errorf("quota: 链路释放脚本执行失败: %w", err)
 	}
@@ -692,7 +692,7 @@ func (s *RedisStore) Used(ctx context.Context, scope Scope) (int64, error) {
 			return 0, nil
 		}
 		if redisx.IsUnavailable(err) {
-			return 0, fmt.Errorf("%w: %v", ErrRedisUnavailable, err)
+			return 0, fmt.Errorf("%w: %w", ErrRedisUnavailable, err)
 		}
 		return 0, fmt.Errorf("quota: 查询累计用量失败: %w", err)
 	}
@@ -718,7 +718,7 @@ func (s *RedisStore) BucketUsed(ctx context.Context, scope Scope) (int64, error)
 			return 0, nil
 		}
 		if redisx.IsUnavailable(err) {
-			return 0, fmt.Errorf("%w: %v", ErrRedisUnavailable, err)
+			return 0, fmt.Errorf("%w: %w", ErrRedisUnavailable, err)
 		}
 		return 0, fmt.Errorf("quota: 查询桶占用失败: %w", err)
 	}
@@ -740,7 +740,7 @@ func (s *RedisStore) BucketUsed(ctx context.Context, scope Scope) (int64, error)
 func (s *RedisStore) Ping(ctx context.Context) error {
 	if err := s.client.Ping(ctx).Err(); err != nil {
 		if redisx.IsUnavailable(err) {
-			return fmt.Errorf("%w: %v", ErrRedisUnavailable, err)
+			return fmt.Errorf("%w: %w", ErrRedisUnavailable, err)
 		}
 		return fmt.Errorf("quota: 健康检查失败: %w", err)
 	}

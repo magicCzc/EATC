@@ -37,9 +37,10 @@ import (
 //   - []byte: 请求体字节；请求体缺失或超限时返回 nil
 //
 // 说明：
-//   captureRequestMeta 已把请求体读出并还原为 NopCloser（可重读），
-//   这里再读一次不会消耗流。仍保留防御：Body 为 nil 或读失败时
-//   返回 nil，调用方以「不可缓存」处理。
+//
+//	captureRequestMeta 已把请求体读出并还原为 NopCloser（可重读），
+//	这里再读一次不会消耗流。仍保留防御：Body 为 nil 或读失败时
+//	返回 nil，调用方以「不可缓存」处理。
 func safeRequestBody(r *http.Request) []byte {
 	if r.Body == nil {
 		return nil
@@ -72,9 +73,10 @@ const HeaderCacheHit = "X-Eatc-Cache"
 //   - string: 命名空间；无消费方标识时回退 "anon"
 //
 // 说明：
-//   缓存按租户隔离。consumer 哈希与额度层的命名空间同源
-//   （同一凭证在同一租户内），用它做命名空间即可实现
-//   「同租户内共享缓存、跨租户绝不泄漏」。
+//
+//	缓存按租户隔离。consumer 哈希与额度层的命名空间同源
+//	（同一凭证在同一租户内），用它做命名空间即可实现
+//	「同租户内共享缓存、跨租户绝不泄漏」。
 func cacheNamespace(consumer string) string {
 	if consumer == "" {
 		return "anon"
@@ -95,13 +97,14 @@ func cacheNamespace(consumer string) string {
 //   - bool: true 表示已回放缓存响应，调用方直接返回
 //
 // 说明：
-//   命中路径的完整语义：
-//   - 响应头回写请求标识（与转发路径一致），加 X-Eatc-Cache: HIT；
-//   - 状态码、Content-Type、响应体按缓存条目原样回放；
-//   - Token 指标计入 cached 维度（缓存命中率的分子）；
-//   - 遥测事件：status=success、measurement=ESTIMATED、
-//     cached_tokens=input_tokens（输入全部视为缓存命中），
-//     latency 是本次网关处理耗时（微秒级，真实值）。
+//
+//	命中路径的完整语义：
+//	- 响应头回写请求标识（与转发路径一致），加 X-Eatc-Cache: HIT；
+//	- 状态码、Content-Type、响应体按缓存条目原样回放；
+//	- Token 指标计入 cached 维度（缓存命中率的分子）；
+//	- 遥测事件：status=success、measurement=ESTIMATED、
+//	  cached_tokens=input_tokens（输入全部视为缓存命中），
+//	  latency 是本次网关处理耗时（微秒级，真实值）。
 func (h *Handler) tryServeFromCache(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -166,16 +169,16 @@ func (h *Handler) tryServeFromCache(
 //   - key: [string] 缓存键（空串表示请求不可缓存）
 //
 // 说明：
-//   回填条件（缺一不可）：
-//   - 请求本身可缓存（非流式、确定性参数）；
-//   - 响应 2xx 且带真实 usage（PRD 数据真实性红线）；
-//   - 响应体可完整取得（tail 缓冲覆盖全响应时才可信——
-//     超过 usageTailLimit 的响应已丢弃头部，不能缓存）。
+//
+//	回填条件（缺一不可）：
+//	- 请求本身可缓存（非流式、确定性参数）；
+//	- 响应 2xx 且带真实 usage（PRD 数据真实性红线）；
+//	- 响应体可完整取得（tail 缓冲覆盖全响应时才可信——
+//	  超过 usageTailLimit 的响应已丢弃头部，不能缓存）。
 func (h *Handler) maybeStoreToCache(
 	r *http.Request,
 	status int,
 	uw *usageWriter,
-	scope *requestScope,
 	key string,
 ) {
 	if key == "" || h.respcache == nil {

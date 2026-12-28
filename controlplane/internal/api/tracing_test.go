@@ -21,7 +21,7 @@ func TestIngestPersistsTraceID(t *testing.T) {
 	db := openTestDB(t)
 	ctx := context.Background()
 	const serviceToken = "test-service-token"
-	h := newTestServerWithToken(t, db, serviceToken)
+	h := newTestServerWithToken(t, db)
 
 	const (
 		traceID   = "4bf92f3577b34da6a3ce929d0e0e4736"
@@ -87,7 +87,7 @@ func TestIngestAcceptsEmptyTraceID(t *testing.T) {
 	db := openTestDB(t)
 	ctx := context.Background()
 	const serviceToken = "test-service-token"
-	h := newTestServerWithToken(t, db, serviceToken)
+	h := newTestServerWithToken(t, db)
 
 	const requestID = "req_trace_test_0002"
 
@@ -145,7 +145,7 @@ func TestIngestUpsertKeepsTraceID(t *testing.T) {
 	db := openTestDB(t)
 	ctx := context.Background()
 	const serviceToken = "test-service-token"
-	h := newTestServerWithToken(t, db, serviceToken)
+	h := newTestServerWithToken(t, db)
 
 	const (
 		traceID   = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

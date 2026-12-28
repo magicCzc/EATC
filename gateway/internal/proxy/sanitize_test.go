@@ -110,7 +110,10 @@ func TestSanitizeErrorBodyKeepsUpstreamCode(t *testing.T) {
 	if err := json.Unmarshal([]byte(got), &payload); err != nil {
 		t.Fatalf("清洗后不是合法 JSON: %v", err)
 	}
-	errObj := payload["error"].(map[string]any)
+	errObj, ok := payload["error"].(map[string]any)
+	if !ok {
+		t.Fatalf("清洗后缺少 error 对象: %s", got)
+	}
 	if errObj["code"] != "invalid_api_key" {
 		t.Errorf("上游 error.code 应保留，实际 %v", errObj["code"])
 	}
@@ -128,8 +131,15 @@ func TestSanitizeErrorBodyAddsCodeWhenAbsent(t *testing.T) {
 	if err := json.Unmarshal([]byte(got), &payload); err != nil {
 		t.Fatalf("清洗后不是合法 JSON: %v", err)
 	}
-	errObj := payload["error"].(map[string]any)
-	if int(errObj["code"].(float64)) != http.StatusTooManyRequests {
+	errObj, ok := payload["error"].(map[string]any)
+	if !ok {
+		t.Fatalf("清洗后缺少 error 对象: %s", got)
+	}
+	code, ok := errObj["code"].(float64)
+	if !ok {
+		t.Fatalf("error.code 应为数字，实际 %v", errObj["code"])
+	}
+	if int(code) != http.StatusTooManyRequests {
 		t.Errorf("期望补上状态码 %d，实际 %v", http.StatusTooManyRequests, errObj["code"])
 	}
 }

@@ -7,14 +7,14 @@
 //
 // 设计要点：
 //
-//	1. 精确键而非语义键：键 = SHA-256(模型名 + 归一化请求体)，
-//	   语义相同但字面不同的请求不会命中——宁可少命中，不可答错题。
-//	2. 租户隔离：键前缀带租户命名空间（hash tag），A 租户的答案
-//	   绝不会返回给 B 租户——模型输出可能包含租户私有上下文。
-//	3. 绝不缓存流式与非确定性请求：stream=true 的响应无法整体回放，
-//	   temperature>0 的响应每次不同，缓存它们等于伪造模型调用。
-//	4. 缓存层故障 = 直接回源：Redis 不可用只影响成本优化，
-//	   不影响业务正确性，因此所有 Redis 错误都静默降级为 MISS。
+//  1. 精确键而非语义键：键 = SHA-256(模型名 + 归一化请求体)，
+//     语义相同但字面不同的请求不会命中——宁可少命中，不可答错题。
+//  2. 租户隔离：键前缀带租户命名空间（hash tag），A 租户的答案
+//     绝不会返回给 B 租户——模型输出可能包含租户私有上下文。
+//  3. 绝不缓存流式与非确定性请求：stream=true 的响应无法整体回放，
+//     temperature>0 的响应每次不同，缓存它们等于伪造模型调用。
+//  4. 缓存层故障 = 直接回源：Redis 不可用只影响成本优化，
+//     不影响业务正确性，因此所有 Redis 错误都静默降级为 MISS。
 //
 // 生活化比喻：缓存像餐厅的「今日例汤」——同一道菜（相同的模型+请求）
 // 做一次，后续点单直接端出，省掉重做（模型推理）的成本与等待。
@@ -127,11 +127,12 @@ func New(client *redisx.Client, opts Options) *Cache {
 //   - bool: true 表示值得为其查缓存
 //
 // 说明：
-//   只缓存非流式的 chat/completions 类 JSON POST：
-//   - 流式响应无法整体回放（客户端要的是逐字增量）；
-//   - GET/DELETE 等方法不是推理请求；
-//   - stream=false 显式声明时才稳妥（缺省也是非流式，一并接受）；
-//   - n>1 的多候选请求每次生成 n 份，缓存单份会答非所问。
+//
+//	只缓存非流式的 chat/completions 类 JSON POST：
+//	- 流式响应无法整体回放（客户端要的是逐字增量）；
+//	- GET/DELETE 等方法不是推理请求；
+//	- stream=false 显式声明时才稳妥（缺省也是非流式，一并接受）；
+//	- n>1 的多候选请求每次生成 n 份，缓存单份会答非所问。
 func CacheableRequest(method, path string, body []byte) bool {
 	if method != "POST" {
 		return false
@@ -142,8 +143,8 @@ func CacheableRequest(method, path string, body []byte) bool {
 	}
 
 	var payload struct {
-		Stream     *bool `json:"stream"`
-		N          int   `json:"n"`
+		Stream      *bool    `json:"stream"`
+		N           int      `json:"n"`
 		Temperature *float64 `json:"temperature"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
@@ -176,9 +177,10 @@ func CacheableRequest(method, path string, body []byte) bool {
 //   - string: 完整缓存键，形如 eatc:rc:{tenant}:<64位十六进制>
 //
 // 说明：
-//   键哈希覆盖「模型名 + 请求体全文」。请求体必须已经过
-//   normalizeBody 归一化（剔除逐请求可变字段），
-//   否则 metadata.request_id 的差异会让相同问题永远 MISS。
+//
+//	键哈希覆盖「模型名 + 请求体全文」。请求体必须已经过
+//	normalizeBody 归一化（剔除逐请求可变字段），
+//	否则 metadata.request_id 的差异会让相同问题永远 MISS。
 func (c *Cache) CacheKey(namespace, model string, body []byte) string {
 	sum := sha256.Sum256(append([]byte(model+"\x00"), body...))
 	return c.keys.Namespace(namespace) + hex.EncodeToString(sum[:])
@@ -193,11 +195,12 @@ func (c *Cache) CacheKey(namespace, model string, body []byte) string {
 //   - []byte: 归一化后的请求体；解析失败时返回原样副本
 //
 // 说明：
-//   网关会在请求体 metadata 里注入 request_id（跨组件关联用），
-//   它逐请求不同但与「问的是什么」无关。缓存键必须剔除这类字段，
-//   否则同一问题永远打不出缓存。
-//   JSON 对象键序不稳定的问题：Go 的 json.Marshal 对 map 按 key
-//   排序输出，归一化天然稳定。
+//
+//	网关会在请求体 metadata 里注入 request_id（跨组件关联用），
+//	它逐请求不同但与「问的是什么」无关。缓存键必须剔除这类字段，
+//	否则同一问题永远打不出缓存。
+//	JSON 对象键序不稳定的问题：Go 的 json.Marshal 对 map 按 key
+//	排序输出，归一化天然稳定。
 func normalizeBody(body []byte) []byte {
 	var payload map[string]any
 	if err := json.Unmarshal(body, &payload); err != nil {
@@ -239,8 +242,9 @@ func (c *Cache) BuildKey(namespace, model string, body []byte) string {
 //   - error: 仅 Redis 基础设施错误（调用方一般应忽略并视为 MISS）
 //
 // 说明：
-//   Redis 不可用时返回 nil + 错误。调用方把它当 MISS 回源即可——
-//   缓存是成本优化层，故障绝不能变成业务失败。
+//
+//	Redis 不可用时返回 nil + 错误。调用方把它当 MISS 回源即可——
+//	缓存是成本优化层，故障绝不能变成业务失败。
 func (c *Cache) Get(ctx context.Context, key string) (*Entry, error) {
 	raw, err := c.client.Get(ctx, key).Bytes()
 	if err != nil {

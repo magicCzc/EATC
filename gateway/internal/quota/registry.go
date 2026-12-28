@@ -104,7 +104,7 @@ func (r *TenantRule) EffectiveWeights(fallback CostWeights) CostWeights {
 
 // tenantFile 是租户规则文件的 YAML 形态。
 type tenantFile struct {
-	Default *TenantRule  `yaml:"default"`
+	Default *TenantRule   `yaml:"default"`
 	Tenants []*TenantRule `yaml:"tenants"`
 }
 
@@ -128,6 +128,7 @@ type registrySnapshot struct {
 //	读方（请求路径）：Load 快照后纯内存查找，无锁
 //
 // 为什么用 mtime 轮询而不是 fsnotify：
+//
 //	本机形态避免引入新依赖；2 秒轮询延迟对额度热更新完全够用。
 //	接入控制面后改为接口下发，Registry 只保留快照机制。
 type Registry struct {

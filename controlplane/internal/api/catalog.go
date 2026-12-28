@@ -549,6 +549,11 @@ func registerCatalogRoutes(
 	h *manageHandler,
 	tm *auth.TokenManager,
 ) {
+	// guard 统一挂载「认证 + 权限校验」两层中间件。
+	//
+	// 说明：perm 参数当前全部为 auth.PermModelWrite，
+	// 但保留参数是为了后续能细分权限（如「供应商可写、模型只读」）。
+	//nolint:unparam // 参数是刻意保留的扩展点，不是冗余。
 	guard := func(pattern, perm string,
 		handler http.HandlerFunc) {
 		mux.Handle(pattern,

@@ -70,10 +70,10 @@ func writeOpenAIError(w http.ResponseWriter, status int, errType, code, message,
 
 	payload := openAIError{
 		Error: openAIErrorDetail{
-			Message:  message,
-			Type:     errType,
-			Param:    "",
-			Code:     code,
+			Message:   message,
+			Type:      errType,
+			Param:     "",
+			Code:      code,
 			RequestID: requestID,
 		},
 	}

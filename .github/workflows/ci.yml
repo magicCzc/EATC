@@ -1,0 +1,241 @@
+# ---------------------------------------------------------------------------
+# EATC 持续集成流水线
+#
+# 设计目标：
+#   1. 每次 push / PR 自动验证「能编译、格式合规、静态检查通过、核心测试通过」；
+#   2. 门禁全部基于「不依赖外部服务」的检查，保证任何开发者本地都能复现；
+#   3. 依赖外部服务（Redis / PostgreSQL）的测试暂不纳入 CI，
+#      待引入 service container 后再补（见 README「工程化」一节）。
+#
+# 触发时机：
+#   - push 到 main
+#   - 面向 main 的 pull request
+#   - 手动触发（workflow_dispatch）
+# ---------------------------------------------------------------------------
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# 同一分支的新提交会取消上一轮未完成的运行，避免占用额度。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # 统一 Go 版本，避免不同机器版本差异导致的「本地过 CI 不过」。
+  GO_VERSION: "1.25.1"
+  # golangci-lint 版本，与本地开发使用的版本保持一致。
+  # 注意：配置格式为 v2，与 v1 不兼容，升版本必须同步改 .golangci.yml。
+  GOLANGCI_LINT_VERSION: "2.16.0"
+
+jobs:
+  # -------------------------------------------------------------------------
+  # 作业 1：Go 后端门禁
+  #   格式 → 静态检查 → 编译 → 单元测试
+  # -------------------------------------------------------------------------
+  backend:
+    name: 后端检查（gofmt / vet / lint / test）
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          # 开启模块缓存，显著缩短重复构建耗时。
+          cache: true
+
+      - name: 检查代码格式（gofmt）
+        # 门禁 1：格式必须合规。
+        # gofmt 1.19+ 会重排注释里的缩进列表，这是历史欠债，必须一次性清零。
+        run: |
+          unformatted=$(gofmt -l gateway controlplane tests)
+          if [ -n "$unformatted" ]; then
+            echo "::error::以下文件未通过 gofmt 校验，请执行 gofmt -w 后重新提交："
+            echo "$unformatted"
+            exit 1
+          fi
+          echo "gofmt 校验通过"
+
+      - name: 静态检查（go vet）
+        # 门禁 2：vet 必须零告警。
+        run: |
+          for module in gateway controlplane tests/mockupstream tests/oidcmock; do
+            echo "--- vet $module ---"
+            (cd "$module" && go vet ./...)
+          done
+
+      - name: 安装 golangci-lint
+        # 门禁 3：静态检查家族（errcheck / bodyclose / errorlint 等）。
+        #
+        # IMPORTANT: 必须逐模块执行，不能在仓库根目录跑。
+        # 仓库根目录有 go.work（多模块工作区），
+        # golangci-lint 在根目录执行时会报
+        # "directory prefix . does not contain modules listed in go.work"。
+        # 配置文件在仓库根目录，golangci-lint 会自动向上查找（已本地实测）。
+        #
+        # 这里不用 golangci-lint-action：它每次调用都会重新下载安装二进制，
+        # 四模块就是四次下载。改为官方安装脚本装一次、循环跑四遍。
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/HEAD/install.sh \
+            | sh -s -- -b "$(go env GOPATH)/bin" "v${GOLANGCI_LINT_VERSION}"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: 静态检查（golangci-lint）
+        run: |
+          set -e
+          for module in gateway controlplane tests/mockupstream tests/oidcmock; do
+            echo "--- lint $module ---"
+            (cd "$module" && golangci-lint run --timeout=10m)
+          done
+          echo "静态检查通过"
+
+      - name: 编译全部模块
+        # 门禁 4：四个模块都要能编译。
+        # 注意：controlplane 用 go:embed 内嵌前端产物，
+        # dist 目录在仓库里保留 .gitkeep 占位，因此这里能编译通过。
+        run: |
+          for module in gateway controlplane tests/mockupstream tests/oidcmock; do
+            echo "--- build $module ---"
+            (cd "$module" && go build ./...)
+          done
+
+      - name: 单元测试（不依赖外部服务）
+        # 门禁 5：核心逻辑单元测试必须全绿。
+        #
+        # IMPORTANT: 以下包依赖 Redis / PostgreSQL，本机与 CI 均可能不可用，
+        # 因此不在此步执行。它们的覆盖由 scripts/start-all.ps1 全栈启动后的
+        # tests/verify-*.ps1 端到端脚本承担。
+        #   gateway/internal/quota        需要 Redis（Lua 预占-结算集成测试）
+        #   gateway/internal/tplimit      需要 Redis（滑动窗口限流集成测试）
+        #   controlplane/internal/store   需要 PostgreSQL（迁移与存取测试）
+        run: |
+          set -e
+          echo "--- gateway 单元测试 ---"
+          (cd gateway && go test -count=1 \
+            ./internal/agentguard/... ./internal/authn/... ./internal/config/... \
+            ./internal/guardrails/... ./internal/obsv/... ./internal/proxy/... \
+            ./internal/redisx/... ./internal/respcache/... ./internal/routing/... \
+            ./internal/telemetry/... ./internal/trace/...)
+          echo "--- controlplane 单元测试 ---"
+          (cd controlplane && go test -count=1 \
+            ./internal/config/... ./internal/api/... ./internal/auth/... \
+            ./internal/sso/... ./internal/alerter/... ./internal/reconciler/... \
+            ./internal/guardrails/...)
+
+  # -------------------------------------------------------------------------
+  # 作业 2：前端门禁
+  #   类型检查 + 构建
+  # -------------------------------------------------------------------------
+  frontend:
+    name: 前端检查（typecheck / build）
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    defaults:
+      run:
+        working-directory: controlplane/web
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: controlplane/web/package-lock.json
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 类型检查
+        # 门禁：TypeScript 必须零类型错误。
+        # 前端产物会 go:embed 进控制面二进制，类型错误等于构建失败。
+        run: npm run typecheck
+
+      - name: 构建
+        # 门禁：前端必须能构建出可内嵌的产物。
+        run: npm run build
+
+      - name: 校验构建产物可被 go:embed
+        # IMPORTANT: go:embed all:dist 要求 dist 目录非空。
+        # 这里用真实构建产物替换 .gitkeep 占位后，重新编译控制面，
+        # 确保「前端产物能内嵌」这件事不会在发布时才暴露。
+        run: |
+          cd ../..
+          (cd controlplane && go build ./...)
+          echo "前端产物内嵌编译通过"
+
+  # -------------------------------------------------------------------------
+  # 作业 3：仓库卫生
+  #   确认没有产物与密钥被误提交
+  # -------------------------------------------------------------------------
+  hygiene:
+    name: 仓库卫生（产物与密钥扫描）
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 检查大文件
+        # 任何超过 5MB 的文件都应被 .gitignore 覆盖；
+        # 第三方二进制走 scripts/download-components.ps1 下载。
+        run: |
+          large=$(find . -path ./.git -prune -o -type f -size +5M -print)
+          if [ -n "$large" ]; then
+            echo "::error::仓库中存在大文件，请确认是否应加入 .gitignore："
+            echo "$large"
+            exit 1
+          fi
+          echo "无大文件"
+
+      - name: 检查产物目录未被提交
+        # IMPORTANT: 这里必须用正则（grep -E）而不是固定串（grep -F）。
+        # 固定串下的 "*.exe" 匹配的是「路径里含字面星号」，
+        # 永远不会命中真正的 .exe 文件，等于这条门禁形同虚设。
+        run: |
+          hits=$(git ls-files | grep -E '(^|/)(runtime|node_modules|litellm-venv|__pycache__)/|\.(exe|db|log)$' || true)
+          if [ -n "$hits" ]; then
+            echo "::error::检测到本应被忽略的构建产物或运行期数据："
+            echo "$hits"
+            exit 1
+          fi
+          echo "无产物入库"
+
+      - name: 扫描明文密钥
+        # 门禁：仓库内不得出现真实的敏感凭据。
+        # 匹配的是「真实密钥」的特征形态（长随机串、sk- 前缀等），
+        # 而不是开发默认值（那些在 .env.example 与配置注释里显式声明）。
+        run: |
+          # 说明：这里刻意不匹配开发默认值（如 eatc-dev-secret-change-me），
+          # 它们在 YAML 注释与 .env.example 中显式声明为「仅本机用」。
+          #
+          # IMPORTANT: 必须排除 *_test.go。
+          # 脱敏相关的单元测试里就有形如 sk-xxxx 的假密钥样本
+          # （guardrails 的 PII 掩码测试依赖它们），
+          # 它们是测试夹具，不是真实凭据。
+          patterns='9V9jAKLS|sk-[a-zA-Z0-9]{24,}|Bearer [a-zA-Z0-9]{32,}|ghp_[a-zA-Z0-9]{20,}|-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----'
+          hits=$(git grep -n -I -E "$patterns" -- . ':!*.md' ':!.env.example' ':!*_test.go' || true)
+          if [ -n "$hits" ]; then
+            echo "::error::检测到疑似明文凭据："
+            echo "$hits"
+            exit 1
+          fi
+          echo "未检测到明文凭据"

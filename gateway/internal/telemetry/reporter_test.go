@@ -43,9 +43,9 @@ func TestReporterDisabled(t *testing.T) {
 	defer srv.Close()
 
 	rep := New(Options{
-		Enabled:        false,
+		Enabled:         false,
 		ControlPlaneURL: srv.URL,
-		ServiceToken:   "token",
+		ServiceToken:    "token",
 	}, newTestLogger(t))
 
 	rep.Report(Event{RequestID: "r1", AttemptID: "a1"})
@@ -74,9 +74,9 @@ func TestReporterMissingToken(t *testing.T) {
 	defer srv.Close()
 
 	rep := New(Options{
-		Enabled:        true,
+		Enabled:         true,
 		ControlPlaneURL: srv.URL,
-		ServiceToken:   "",
+		ServiceToken:    "",
 	}, newTestLogger(t))
 
 	rep.Report(Event{RequestID: "r1", AttemptID: "a1"})

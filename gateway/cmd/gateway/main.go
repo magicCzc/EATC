@@ -228,14 +228,14 @@ func main() {
 	//   网关不直连数据库。控制面不可用时事件会落本地兜底文件，
 	//   不影响转发链路。
 	reporter := telemetry.New(telemetry.Options{
-		Enabled:        cfg.Telemetry.Enabled,
+		Enabled:         cfg.Telemetry.Enabled,
 		ControlPlaneURL: cfg.Telemetry.ControlPlaneURL,
-		ServiceToken:   cfg.Telemetry.ServiceToken,
-		QueueSize:      cfg.Telemetry.QueueSize,
-		BatchSize:      cfg.Telemetry.BatchSize,
-		FlushInterval:  time.Duration(cfg.Telemetry.FlushInterval) * time.Second,
-		RequestTimeout: time.Duration(cfg.Telemetry.RequestTimeout) * time.Second,
-		SpoolDir:       cfg.ResolvePath(cfg.Telemetry.SpoolDir),
+		ServiceToken:    cfg.Telemetry.ServiceToken,
+		QueueSize:       cfg.Telemetry.QueueSize,
+		BatchSize:       cfg.Telemetry.BatchSize,
+		FlushInterval:   time.Duration(cfg.Telemetry.FlushInterval) * time.Second,
+		RequestTimeout:  time.Duration(cfg.Telemetry.RequestTimeout) * time.Second,
+		SpoolDir:        cfg.ResolvePath(cfg.Telemetry.SpoolDir),
 	}, logger)
 	defer func() {
 		if err := reporter.Close(); err != nil {

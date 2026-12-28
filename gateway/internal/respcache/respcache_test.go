@@ -15,11 +15,11 @@ import (
 //   - 解析失败 → 不可缓存
 func TestCacheableRequest(t *testing.T) {
 	tests := []struct {
-		name    string
-		method  string
-		path    string
-		body    string
-		want    bool
+		name   string
+		method string
+		path   string
+		body   string
+		want   bool
 	}{
 		{"标准非流式POST", "POST", "/v1/chat/completions",
 			`{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}`, true},

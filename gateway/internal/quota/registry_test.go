@@ -291,9 +291,10 @@ tenants:
 //   - 无
 //
 // 说明：
-//   setup 脚本用本函数把令牌哈希写进 tenants.yaml，
-//   入口代理用 resolveConsumer 给请求打标识——两者必须一致，
-//   否则注册表永远匹配不上，所有请求落到 default 规则。
+//
+//	setup 脚本用本函数把令牌哈希写进 tenants.yaml，
+//	入口代理用 resolveConsumer 给请求打标识——两者必须一致，
+//	否则注册表永远匹配不上，所有请求落到 default 规则。
 func TestComputeConsumerHashMatchesProxy(t *testing.T) {
 	// 与 requestid.go 的 resolveConsumer 完全一致的期望值计算：
 	// FNV-1a 64 位 + fmt.Sprintf("%x")（不补零，可变长度）。

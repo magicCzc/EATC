@@ -51,7 +51,8 @@ func TestExtractUsageSSE(t *testing.T) {
 // TestExtractUsageNestedDetails 验证 usage 内含嵌套对象时大括号配对正确。
 //
 // 说明：
-//   completion_tokens_details 是嵌套对象，若配对逻辑写成非贪婪正则会截断。
+//
+//	completion_tokens_details 是嵌套对象，若配对逻辑写成非贪婪正则会截断。
 func TestExtractUsageNestedDetails(t *testing.T) {
 	raw := []byte(`{"usage":{"prompt_tokens":10,"completion_tokens":20,` +
 		`"completion_tokens_details":{"reasoning_tokens":5,"text_tokens":15}}}`)
@@ -111,7 +112,8 @@ func TestExtractUsageAbsent(t *testing.T) {
 // TestExtractUsageTruncated 验证 usage 对象被截断时不误判。
 //
 // 说明：
-//   响应被切断时右括号不配对，必须返回未找到而不是部分数据。
+//
+//	响应被切断时右括号不配对，必须返回未找到而不是部分数据。
 func TestExtractUsageTruncated(t *testing.T) {
 	raw := []byte(`{"usage":{"prompt_tokens":10,"completion_tokens":20`)
 

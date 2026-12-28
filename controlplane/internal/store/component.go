@@ -45,23 +45,6 @@ type ComponentInstance struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// 组件类型白名单。
-var allowedComponentTypes = map[string]bool{
-	"gateway":  true,
-	"newapi":   true,
-	"litellm":  true,
-	"postgres": true,
-	"redis":    true,
-}
-
-// 组件状态白名单。
-var allowedComponentStatus = map[string]bool{
-	"running":  true,
-	"stopped":  true,
-	"degraded": true,
-	"unknown":  true,
-}
-
 // ListComponentInstances 查询组件实例列表。
 //
 // 参数说明：

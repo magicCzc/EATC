@@ -306,8 +306,8 @@ func (s *Source) Fetch(ctx context.Context) error {
 	}
 
 	var envelope struct {
-		Code int            `json:"code"`
-		Msg  string         `json:"message"`
+		Code int             `json:"code"`
+		Msg  string          `json:"message"`
 		Data json.RawMessage `json:"data"`
 	}
 	if err := json.Unmarshal(body, &envelope); err != nil {
@@ -381,10 +381,10 @@ func NewVerifier(table *Table, failOpen bool) *Verifier {
 //
 // 判定顺序：
 //
-//	1. 未携带凭证 → 拒绝（missing_credential）
-//	2. 目录从未加载过 → 按 failOpen/failClose 决定
-//	3. 目录已加载，凭证不在清单 → 拒绝（invalid_credential）
-//	4. 目录已加载，凭证在清单 → 放行
+//  1. 未携带凭证 → 拒绝（missing_credential）
+//  2. 目录从未加载过 → 按 failOpen/failClose 决定
+//  3. 目录已加载，凭证不在清单 → 拒绝（invalid_credential）
+//  4. 目录已加载，凭证在清单 → 放行
 func (v *Verifier) Verify(consumer string, hasCredential bool) Result {
 	if !hasCredential {
 		return Result{Allowed: false, Reason: "missing_credential"}

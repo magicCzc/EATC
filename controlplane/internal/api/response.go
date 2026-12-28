@@ -60,7 +60,8 @@ const (
 //   - payload: [any] 待序列化的内容
 //
 // 说明：
-//   设置 Content-Type 前先显式写状态码，避免被后续 Set 覆盖。
+//
+//	设置 Content-Type 前先显式写状态码，避免被后续 Set 覆盖。
 func writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)

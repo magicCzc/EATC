@@ -98,14 +98,14 @@ func main() {
 // handleDiscovery 返回 OIDC 发现文档。
 func (s *mockIDP) handleDiscovery(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{
-		"issuer":                 issuer,
-		"authorization_endpoint": issuer + "/authorize",
-		"token_endpoint":         issuer + "/token",
-		"jwks_uri":               issuer + "/jwks",
-		"response_types_supported":  []string{"code"},
-		"subject_types_supported":   []string{"public"},
+		"issuer":                                issuer,
+		"authorization_endpoint":                issuer + "/authorize",
+		"token_endpoint":                        issuer + "/token",
+		"jwks_uri":                              issuer + "/jwks",
+		"response_types_supported":              []string{"code"},
+		"subject_types_supported":               []string{"public"},
 		"id_token_signing_alg_values_supported": []string{"RS256"},
-		"scopes_supported":          []string{"openid", "profile", "email"},
+		"scopes_supported":                      []string{"openid", "profile", "email"},
 	})
 }
 

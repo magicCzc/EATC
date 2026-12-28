@@ -28,6 +28,9 @@ import (
 // credentialServiceToken 是测试用的服务令牌。
 const credentialServiceToken = "test-service-token"
 
+// credentialCatalogPath 是凭证目录端点的路径。
+const credentialCatalogPath = "/api/v1/dataplane/credential-catalog"
+
 // credentialTestFixture 是凭证端点测试所需的整套夹具。
 type credentialTestFixture struct {
 	// server 是测试用处理器。
@@ -94,7 +97,7 @@ func newCredentialFixture(
 	}
 
 	// 登录取令牌。
-	h := newTestServerWithToken(t, db, credentialServiceToken)
+	h := newTestServerWithToken(t, db)
 	code, resp := doRequest(t, h, http.MethodPost, "/api/v1/auth/login", "",
 		map[string]string{"username": userName, "password": "Cred-Pass-123"})
 	if code != http.StatusOK {
@@ -118,14 +121,12 @@ func newCredentialFixture(
 // 参数说明：
 //   - t: [*testing.T] 测试上下文
 //   - db: [*store.DB] 数据库句柄
-//   - serviceToken: [string] 服务令牌
 //
 // 返回说明：
 //   - [http.Handler] 测试用处理器
 func newTestServerWithToken(
 	t *testing.T,
 	db *store.DB,
-	serviceToken string,
 ) http.Handler {
 	t.Helper()
 	tm, err := auth.NewTokenManager(testSecret, time.Hour, 24*time.Hour, "eatc-test")
@@ -134,7 +135,7 @@ func newTestServerWithToken(
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	return NewServer(db, log, nil, tm).
-		WithServiceToken(serviceToken).
+		WithServiceToken(credentialServiceToken).
 		Handler()
 }
 
@@ -143,7 +144,6 @@ func newTestServerWithToken(
 // 参数说明：
 //   - t: [*testing.T] 测试上下文
 //   - h: [http.Handler] 处理器
-//   - path: [string] 请求路径
 //   - token: [string] 服务令牌
 //
 // 返回说明：
@@ -152,12 +152,11 @@ func newTestServerWithToken(
 func doServiceRequest(
 	t *testing.T,
 	h http.Handler,
-	path string,
 	token string,
 ) (int, *apiResponse) {
 	t.Helper()
 
-	req := httptest.NewRequest(http.MethodGet, path, bytes.NewReader(nil))
+	req := httptest.NewRequest(http.MethodGet, credentialCatalogPath, bytes.NewReader(nil))
 	if token != "" {
 		req.Header.Set("X-Eatc-Service-Token", token)
 	}
@@ -181,8 +180,7 @@ func TestCredentialCatalogEndpoint(t *testing.T) {
 	fx := newCredentialFixture(t, db)
 
 	// 1. 无服务令牌 → 401。
-	code, resp := doServiceRequest(t, fx.server,
-		"/api/v1/dataplane/credential-catalog", "")
+	code, resp := doServiceRequest(t, fx.server, "")
 	if code != http.StatusUnauthorized {
 		t.Fatalf("无服务令牌应返回 401, 实际 %d", code)
 	}
@@ -191,8 +189,7 @@ func TestCredentialCatalogEndpoint(t *testing.T) {
 	}
 
 	// 2. 错误服务令牌 → 401。
-	code, _ = doServiceRequest(t, fx.server,
-		"/api/v1/dataplane/credential-catalog", "wrong-token")
+	code, _ = doServiceRequest(t, fx.server, "wrong-token")
 	if code != http.StatusUnauthorized {
 		t.Fatalf("错误服务令牌应返回 401, 实际 %d", code)
 	}
@@ -205,8 +202,7 @@ func TestCredentialCatalogEndpoint(t *testing.T) {
 	}
 
 	// 4. 带正确服务令牌 → 200 且目录含该凭证。
-	code, resp = doServiceRequest(t, fx.server,
-		"/api/v1/dataplane/credential-catalog", credentialServiceToken)
+	code, resp = doServiceRequest(t, fx.server, credentialServiceToken)
 	if code != http.StatusOK {
 		t.Fatalf("带服务令牌应返回 200, 实际 %d", code)
 	}
@@ -243,8 +239,7 @@ func TestCredentialCatalogEndpoint(t *testing.T) {
 		t.Fatalf("吊销凭证失败: %v", err)
 	}
 
-	code, resp = doServiceRequest(t, fx.server,
-		"/api/v1/dataplane/credential-catalog", credentialServiceToken)
+	code, resp = doServiceRequest(t, fx.server, credentialServiceToken)
 	if code != http.StatusOK {
 		t.Fatalf("带服务令牌应返回 200, 实际 %d", code)
 	}
@@ -288,7 +283,7 @@ func TestRotateCredentialEndpoint(t *testing.T) {
 
 	var payload struct {
 		Credential store.Credential `json:"credential"`
-		Plaintext  string            `json:"plaintext"`
+		Plaintext  string           `json:"plaintext"`
 	}
 	if err := json.Unmarshal(resp.Data, &payload); err != nil {
 		t.Fatalf("解析轮换响应失败: %v", err)

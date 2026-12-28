@@ -64,11 +64,11 @@ func newTestServer(t *testing.T) (*Client, *rsa.PrivateKey) {
 	t.Cleanup(ts.Close)
 
 	cfg := Config{
-		Enabled:    true,
-		Issuer:     ts.URL,
-		ClientID:   "test-client",
+		Enabled:      true,
+		Issuer:       ts.URL,
+		ClientID:     "test-client",
 		ClientSecret: "test-secret",
-		RedirectURL: ts.URL + "/callback",
+		RedirectURL:  ts.URL + "/callback",
 	}
 	client := New(cfg)
 	return client, key

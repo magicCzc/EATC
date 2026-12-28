@@ -1,0 +1,151 @@
+# ---------------------------------------------------------------------------
+# golangci-lint 配置
+#
+# 设计原则：
+#   1. 门禁必须是「能立刻全绿」的标准 —— 先立门禁，再逐步收紧；
+#   2. 每条规则都要能回答「它防止的是哪类线上事故」，否则不开；
+#   3. 排除项必须写明原因，不允许裸写路径。
+#
+# 版本：golangci-lint v2.x（配置格式 v2，与 v1 不兼容）
+# ---------------------------------------------------------------------------
+
+version: "2"
+
+run:
+  # 超时：静态检查本身不重，但多模块场景下留足余量。
+  timeout: 10m
+  # 不自动修复：CI 里只报告，修复交给本地，避免 CI 产物与本地不一致。
+  fix: false
+  # 允许并行分析，提升速度。
+  concurrency: 4
+
+linters:
+  # 默认启用的 linter：errcheck / govet / ineffassign / staticcheck / unused
+  default: standard
+
+  enable:
+    # 静态检查家族（standard 之外额外开启）。
+    - bodyclose      # 检查 HTTP response body 是否关闭 —— 网关是高频转发，body 泄漏会打满连接池
+    - errorlint      # 检查 errors.Is/As 与 %w 的正确使用 —— 错误链断裂会让上层丢失错误语义
+    - misspell       # 拼写检查（注释与错误文案）
+    - unconvert      # 冗余类型转换
+    - unparam        # 未使用的函数参数 —— 常常是接口设计没对齐的信号
+    - prealloc       # 切片预分配 —— 转发路径上的循环 append 值得优化
+    - copyloopvar    # Go 1.22+ 循环变量语义修正
+
+  disable:
+    # 与本项目强约定冲突，不开启：
+    # - gochecknoglobals：项目大量使用包级 logger / metrics 注册表，符合惯例
+    # - funlen：部分 handler 因完整错误分支较长，拆分会割裂语义
+    # - cyclop / gocyclo：复杂度阈值对「多路 fallback 编排」类代码不友好
+    # - lll：行长由 gofmt 与注释规范约束，不重复限制
+    - gochecknoglobals
+    - funlen
+    - cyclop
+    - gocyclo
+    - lll
+
+  settings:
+    errcheck:
+      # 检查类型断言的错误 —— 项目里 map 断言多，值得盯。
+      check-type-assertions: true
+      # 允许显式忽略错误（_ = f()），但要求用注释说明原因。
+      # 说明：本项目大量 defer resp.Body.Close() 属刻意忽略，交由 exclude 规则处理。
+      check-blank: false
+      # 排除函数：这些函数的错误返回不视为必须处理。
+      exclude-functions:
+        - io.Closer.Close
+        - (*net/http.Response.Body).Close
+        - hashicorp/go-multierror.(*Error).ErrorOrNil
+    staticcheck:
+      # 全量启用 staticcheck 的所有检查。
+      checks:
+        - all
+        # ST1000 系列是包注释规范，与本项目的「文件头注释」约定冲突，跳过。
+        - -ST1000
+        - -ST1003
+        - -ST1020
+        - -ST1021
+        - -ST1022
+    govet:
+      enable-all: true
+      disable:
+        # shadow：与 errorlint 组合会产生大量误报，
+        # 且本项目变量生命周期短、作用域小，遮蔽不构成实际风险。
+        - shadow
+        # fieldalignment：纯内存布局微优化。
+        #
+        # 排除原因：它要求重排结构体字段顺序，
+        # 会对 146 处结构体产生大面积改动，且可能破坏
+        # 「按字段顺序做零值初始化」这类隐式依赖，
+        # 收益（单次几个字节）对本项目（网关内存占用以 MB 计）可忽略。
+        # 真正要防的是「结构体被误复制导致锁失效」，那由 copylocks 负责。
+        - fieldalignment
+    prealloc:
+      simple: true
+      range-loops: true
+    misspell:
+      locale: US
+      # 注释是中文，只检查英文词。
+      ignore-words:
+        - ba
+        - analyse
+        - authenticate
+    errorlint:
+      errorf: true
+      asserts: true
+      comparison: true
+
+  exclusions:
+    # 通用排除规则。
+    generated: lax
+    presets:
+      - comments
+      - common-false-positives
+      - legacy
+      - std-error-handling
+    # 规则级排除：每条都注明原因。
+    rules:
+      # 测试文件里的错误忽略是常见写法，不阻塞。
+      - path: _test\.go
+        linters:
+          - errcheck
+        text: "Error return value of .((os\\.)?std(out|err)\\..*|.*Close|.*Flush|os\\.Remove(All)?|.*print(f|ln)?|os\\.(Un)?Setenv). is not checked"
+
+      # 测试文件里的响应体关闭：bodyclose 无法识别测试辅助函数
+      # （本项目的 readBody 内部已关闭 body），属于误报。
+      - path: _test\.go
+        linters:
+          - bodyclose
+        text: "response body must be closed"
+
+      # 迁移执行器与事务回滚：回滚失败说明事务已失效，继续处理没有意义。
+      - path: internal/store/(migrate|org|policy|ingest|reconciliation|credentialcatalog)\.go
+        linters:
+          - errcheck
+        text: "Error return value of `(tx\\.Rollback|tx\\.Commit)` is not checked"
+
+      # 转发路径：response body 关闭失败属于无害（连接已归还或已断开）。
+      - path: internal/(proxy|quota|telemetry|routing|tplimit)/
+        linters:
+          - errcheck
+        text: "Error return value of `resp\\.Body\\.Close` is not checked"
+
+      # 主程序退出前的资源清理：关闭失败不改变退出码。
+      - path: cmd/(gateway|controlplane)/main\.go
+        linters:
+          - errcheck
+        text: "Error return value of `.*\\.Close` is not checked"
+
+      # 测试桩：响应写出失败无需处理（客户端可能已断开）。
+      - path: tests/(mockupstream|oidcmock)/
+        linters:
+          - errcheck
+        text: "Error return value of `(json\\.NewEncoder\\(w\\)\\.Encode|.*\\.Close)` is not checked"
+
+issues:
+  # 同一条规则在不同文件重复出现时只报一次，避免刷屏。
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  # 新增代码不豁免既有债务：CI 从第一天起就是干净的。
+  new: false

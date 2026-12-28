@@ -13,8 +13,9 @@ import (
 // testDSN 返回集成测试用的数据库连接串。
 //
 // 说明：
-//   未设置 EATC_TEST_DATABASE_URL 时跳过集成测试，
-//   保证在没有数据库的环境里 `go test ./...` 依然能跑通。
+//
+//	未设置 EATC_TEST_DATABASE_URL 时跳过集成测试，
+//	保证在没有数据库的环境里 `go test ./...` 依然能跑通。
 func testDSN() string {
 	return os.Getenv("EATC_TEST_DATABASE_URL")
 }
@@ -28,8 +29,9 @@ func testDSN() string {
 //   - [*DB] 数据库句柄
 //
 // 说明：
-//   集成测试前先执行迁移，保证表结构与仓库中的迁移脚本一致，
-//   避免「测试依赖某个已手工迁移过的数据库」这种隐式前提。
+//
+//	集成测试前先执行迁移，保证表结构与仓库中的迁移脚本一致，
+//	避免「测试依赖某个已手工迁移过的数据库」这种隐式前提。
 func openTestDB(t *testing.T) *DB {
 	t.Helper()
 	dsn := testDSN()
@@ -197,7 +199,8 @@ func TestOrgHierarchyRoundTrip(t *testing.T) {
 // TestTenantCascadeDelete 验证删除企业会级联清理下层数据。
 //
 // 意义：
-//   组织层级用外键级联保证不留孤儿数据。
+//
+//	组织层级用外键级联保证不留孤儿数据。
 func TestTenantCascadeDelete(t *testing.T) {
 	db := openTestDB(t)
 	ctx := context.Background()
@@ -252,8 +255,9 @@ func TestTenantCascadeDelete(t *testing.T) {
 // TestMigratorIdempotent 验证迁移重复执行是幂等的。
 //
 // 说明：
-//   迁移器应记录已执行版本，重复调用不重复应用，
-//   也不应该报错。
+//
+//	迁移器应记录已执行版本，重复调用不重复应用，
+//	也不应该报错。
 func TestMigratorIdempotent(t *testing.T) {
 	db := openTestDB(t)
 	ctx := context.Background()

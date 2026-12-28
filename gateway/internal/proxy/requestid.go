@@ -99,9 +99,9 @@ func resolveRequestIDs(r *http.Request) RequestIDs {
 	attemptID := generateAttemptID()
 
 	return RequestIDs{
-		RequestID:     requestID,
-		AttemptID:     attemptID,
-		Consumer:      consumer,
+		RequestID:      requestID,
+		AttemptID:      attemptID,
+		Consumer:       consumer,
 		IdempotencyKey: consumer + idempotencySeparator + attemptID,
 	}
 }
@@ -159,7 +159,7 @@ func resolveConsumer(r *http.Request) string {
 // 返回说明：
 // - [string] IP 地址，取不到返回空串
 func clientIP(r *http.Request) string {
-	host, _, err := splitHostPort(r.RemoteAddr)
+	host, err := splitHostPort(r.RemoteAddr)
 	if err != nil {
 		return r.RemoteAddr
 	}

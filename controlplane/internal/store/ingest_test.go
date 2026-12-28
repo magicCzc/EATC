@@ -189,11 +189,11 @@ func TestIngestEventsWritesThreeTables(t *testing.T) {
 	// 配置模型价格：输入 1 分/1K，输出 2 分/1K。
 	modelSlug := "ingest-model-" + suffix
 	price, err := db.UpsertModelPrice(ctx, &ModelPrice{
-		ModelSlug:  modelSlug,
-		InputPrice: 1,
+		ModelSlug:   modelSlug,
+		InputPrice:  1,
 		OutputPrice: 2,
 		CachedPrice: 0,
-		Currency:   "CNY",
+		Currency:    "CNY",
 	})
 	if err != nil {
 		t.Fatalf("写入模型价格失败: %v", err)
@@ -318,10 +318,10 @@ func TestIngestEventsIdempotent(t *testing.T) {
 
 	modelSlug := "idem-model-" + suffix
 	if _, err := db.UpsertModelPrice(ctx, &ModelPrice{
-		ModelSlug:  modelSlug,
-		InputPrice: 1,
+		ModelSlug:   modelSlug,
+		InputPrice:  1,
 		OutputPrice: 2,
-		Currency:   "CNY",
+		Currency:    "CNY",
 	}); err != nil {
 		t.Fatalf("写入模型价格失败: %v", err)
 	}
@@ -410,10 +410,10 @@ func TestIngestRejectedEventHasNoUsage(t *testing.T) {
 
 	modelSlug := "reject-model-" + suffix
 	if _, err := db.UpsertModelPrice(ctx, &ModelPrice{
-		ModelSlug:  modelSlug,
-		InputPrice: 1,
+		ModelSlug:   modelSlug,
+		InputPrice:  1,
 		OutputPrice: 2,
-		Currency:   "CNY",
+		Currency:    "CNY",
 	}); err != nil {
 		t.Fatalf("写入模型价格失败: %v", err)
 	}
@@ -559,10 +559,10 @@ func TestModelPriceVersioning(t *testing.T) {
 	// 第一版价格，从一小时前开始生效。
 	firstFrom := time.Now().Add(-time.Hour)
 	v1, err := db.UpsertModelPrice(ctx, &ModelPrice{
-		ModelSlug:    modelSlug,
-		InputPrice:   1,
-		OutputPrice:  2,
-		Currency:     "CNY",
+		ModelSlug:     modelSlug,
+		InputPrice:    1,
+		OutputPrice:   2,
+		Currency:      "CNY",
 		EffectiveFrom: firstFrom,
 	})
 	if err != nil {
@@ -574,10 +574,10 @@ func TestModelPriceVersioning(t *testing.T) {
 
 	// 第二版价格，从现在开始生效。
 	v2, err := db.UpsertModelPrice(ctx, &ModelPrice{
-		ModelSlug:    modelSlug,
-		InputPrice:   3,
-		OutputPrice:  4,
-		Currency:     "CNY",
+		ModelSlug:     modelSlug,
+		InputPrice:    3,
+		OutputPrice:   4,
+		Currency:      "CNY",
 		EffectiveFrom: time.Now(),
 	})
 	if err != nil {

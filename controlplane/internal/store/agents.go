@@ -122,6 +122,7 @@ a.model_slug, a.created_at, a.updated_at`
 // agentReturningColumns 是 INSERT/UPDATE ... RETURNING 用的列清单。
 //
 // IMPORTANT: 不能复用 agentColumns。
+//
 //	带表别名的列名（"a.id"）在 RETURNING 子句里无法解析——
 //	RETURNING 子句没有 FROM 子句，别名不存在，
 //	PostgreSQL 会报 "missing FROM-clause entry for table a"。

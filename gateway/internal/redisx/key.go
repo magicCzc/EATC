@@ -10,14 +10,16 @@ import (
 // 格式：<prefix>:{<namespace>}:<component>[:<component>...]
 //
 // 为什么用 hash tag（{}）：
-//   集群模式下，同一个 Lua 脚本涉及的所有 key 必须落在同一 slot，
-//   否则 Redis 直接报 CROSSSLOT。namespace 作为 hash tag，
-//   保证同一租户的所有桶与预占记录同 slot，
-//   多租户之间可以分散到不同节点。
+//
+//	集群模式下，同一个 Lua 脚本涉及的所有 key 必须落在同一 slot，
+//	否则 Redis 直接报 CROSSSLOT。namespace 作为 hash tag，
+//	保证同一租户的所有桶与预占记录同 slot，
+//	多租户之间可以分散到不同节点。
 //
 // 为什么 namespace 不能含特殊字符：
-//   hash tag 内不允许出现 {}，否则 slot 计算会被截断。
-//   构造函数会做转义。
+//
+//	hash tag 内不允许出现 {}，否则 slot 计算会被截断。
+//	构造函数会做转义。
 type KeyBuilder struct {
 	prefix string
 }

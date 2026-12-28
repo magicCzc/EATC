@@ -13,10 +13,11 @@ import "testing"
 // TestTableApplyAndLookup 验证规则热更新与候选链排序。
 //
 // 使用示例：
-//   >>> table := NewTable()
-//   >>> table.Apply(&Ruleset{Routes: []Rule{{ModelSlug: "m"}}})
-//   >>> len(table.Lookup("m"))
-//   0
+//
+//	>>> table := NewTable()
+//	>>> table.Apply(&Ruleset{Routes: []Rule{{ModelSlug: "m"}}})
+//	>>> len(table.Lookup("m"))
+//	0
 func TestTableApplyAndLookup(t *testing.T) {
 	table := NewTable()
 

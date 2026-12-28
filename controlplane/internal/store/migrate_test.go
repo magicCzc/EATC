@@ -8,7 +8,8 @@ import (
 // TestParseMigrationName 验证迁移文件名解析。
 //
 // 用例说明：
-//   正常格式、缺少下划线、序号非数字、序号为零四种情况。
+//
+//	正常格式、缺少下划线、序号非数字、序号为零四种情况。
 func TestParseMigrationName(t *testing.T) {
 	cases := []struct {
 		name        string

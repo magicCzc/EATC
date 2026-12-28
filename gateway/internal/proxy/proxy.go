@@ -26,17 +26,17 @@ import (
 	"sync"
 	"time"
 
+	"github.com/magicCzc/EATC/gateway/internal/agentguard"
 	"github.com/magicCzc/EATC/gateway/internal/authn"
 	"github.com/magicCzc/EATC/gateway/internal/config"
-	"github.com/magicCzc/EATC/gateway/internal/agentguard"
 	"github.com/magicCzc/EATC/gateway/internal/guardrails"
 	"github.com/magicCzc/EATC/gateway/internal/obsv"
 	"github.com/magicCzc/EATC/gateway/internal/quota"
 	"github.com/magicCzc/EATC/gateway/internal/respcache"
 	"github.com/magicCzc/EATC/gateway/internal/routing"
 	"github.com/magicCzc/EATC/gateway/internal/telemetry"
-	"github.com/magicCzc/EATC/gateway/internal/trace"
 	"github.com/magicCzc/EATC/gateway/internal/tplimit"
+	"github.com/magicCzc/EATC/gateway/internal/trace"
 )
 
 // Handler 是网关的 HTTP 入口处理器。
@@ -143,7 +143,6 @@ func NewHandler(
 			},
 			weights,
 			cfg.Quota.ReservationTTL,
-			"gateway",
 		)
 	}
 
@@ -282,9 +281,10 @@ func (h *Handler) buildProxy(up config.UpstreamConfig) *httputil.ReverseProxy {
 // - h: [http.Header] 响应头
 //
 // 说明：
-//   LiteLLM 会把供应商响应头以 llm_provider- 前缀原样透传出去
-//   （如 Llm_provider-X-Request-Id）。这类头属于组件内部实现细节，
-//   对业务方无意义且会泄漏上游拓扑，统一在入口层剔除。
+//
+//	LiteLLM 会把供应商响应头以 llm_provider- 前缀原样透传出去
+//	（如 Llm_provider-X-Request-Id）。这类头属于组件内部实现细节，
+//	对业务方无意义且会泄漏上游拓扑，统一在入口层剔除。
 func filterInternalHeaders(h http.Header) {
 	for name := range h {
 		lower := strings.ToLower(name)
@@ -655,7 +655,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			if errors.Is(err, quota.ErrQuotaExceeded) {
 				h.metrics.IncQuotaExceeded(route.Upstream)
-				h.quota.writeQuotaExceeded(w, requestID, 0)
+				h.quota.writeQuotaExceeded(w, requestID)
 				base.Model = scope.model
 				h.emitRejected(base, http.StatusTooManyRequests, "quota_exceeded")
 				return
@@ -711,7 +711,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 做指标、结算与遥测——失败降级时，业务方只看到最终结果。
 	var outcome attemptOutcome
 	for idx, cand := range candidates {
-		outcome = h.attemptForward(r, w, cand, ids, scope, base, start, idx)
+		outcome = h.attemptForward(r, w, cand, ids, scope, idx)
 		if !outcome.failed {
 			break
 		}
@@ -792,7 +792,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h.quota != nil {
 		switch {
 		case status >= 200 && status < 300 && usage.Found:
-			if _, err := h.quota.settle(r.Context(), resolved, ids.IdempotencyKey, quota.TokenUsage{
+			if err := h.quota.settle(r.Context(), resolved, ids.IdempotencyKey, quota.TokenUsage{
 				Input:  usage.InputTokens,
 				Output: usage.OutputTokens,
 				Cached: usage.CachedTokens,
@@ -837,7 +837,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	//
 	// 说明：cacheKey 为空表示请求不可缓存（流式/非确定性/非推理端点）；
 	// 内部还有 2xx + 真实 usage + 响应体完整三重校验。
-	h.maybeStoreToCache(r, status, outcome.uw, scope, cacheKey)
+	h.maybeStoreToCache(r, status, outcome.uw, cacheKey)
 
 	// 10. 上报用量事件到控制面。
 	//
@@ -847,8 +847,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// NOTE: deployment 用最终成功的上游名，
 	// 让成本能归因到具体部署而不是首次尝试的那个。
 	h.emitCompleted(base, outcome.uw, scope, status, latency, finalUpstream)
-}// newBaseEvent 构造用量事件的基线信息。
-//
+} // newBaseEvent 构造用量事件的基线信息。
 // 参数说明：
 //   - ids: [RequestIDs] 请求标识集合
 //   - start: [time.Time] 请求开始时刻
@@ -859,7 +858,7 @@ func (h *Handler) newBaseEvent(ids RequestIDs, traceID string, start time.Time) 
 	return telemetry.Event{
 		RequestID: ids.RequestID,
 		// trace_id 标识整条业务调用链，跨所有上游尝试保持不变。
-		TraceID: traceID,
+		TraceID:   traceID,
 		AttemptID: ids.AttemptID,
 		// consumer 带上 "auth:" 前缀是数据面的原始形态，
 		// 控制面会自行剥离前缀后按哈希反查租户。
@@ -925,7 +924,16 @@ func (h *Handler) emitCompleted(
 
 	base.HTTPStatus = status
 	base.LatencyMs = int(latency.Milliseconds())
+	// 归因优先级：scope 里记录的是「本次请求命中的部署与供应商」，
+	// 比上游名更精确（同一上游可承载多个部署）；未解析到时退回上游名。
+	//
+	// IMPORTANT: 不能只写 base.Deployment = upstream，
+	// 那会丢掉模型部署维度的归因信息（用量表按部署归集成本）。
 	base.Deployment = upstream
+	if scope.deployment != "" {
+		base.Deployment = scope.deployment
+	}
+	base.Provider = scope.provider
 	// 尝试次数：以转发循环的真实计数为准（P6-4 修复）。
 	// scope.attemptCount 由 attemptForward 逐次更新；
 	// 未走到转发循环的路径（缓存命中、拒绝）保持初始值 1。
@@ -982,12 +990,13 @@ func (h *Handler) emitCompleted(
 // - [int64] 估算的额度消耗
 //
 // 说明：
-//   请求发出前只有输入量与声明的输出上限可知，真实输出量不可知。
-//   因此按「输入 Token 估算 + 声明的输出上限」预占，
-//   倾向于多冻结而非少冻结——结算时用真实用量多退少补。
 //
-//   估算偏小不会导致超卖：结算时多消耗的部分会补记到桶里。
-//   估算偏大只会让额度短暂多冻结，结算时退还。
+//	请求发出前只有输入量与声明的输出上限可知，真实输出量不可知。
+//	因此按「输入 Token 估算 + 声明的输出上限」预占，
+//	倾向于多冻结而非少冻结——结算时用真实用量多退少补。
+//
+//	估算偏小不会导致超卖：结算时多消耗的部分会补记到桶里。
+//	估算偏大只会让额度短暂多冻结，结算时退还。
 func (h *Handler) estimateReserveCost(r *http.Request) int64 {
 	scope, ok := r.Context().Value(ctxKeyScope).(*requestScope)
 	if !ok || scope == nil {
@@ -1044,10 +1053,11 @@ func (h *Handler) getProxy(name string, up *config.UpstreamConfig) *httputil.Rev
 // - r: [*http.Request] 待转发的请求
 //
 // 说明：
-//   跨组件关联不依赖 HTTP 头透传。New API 不会把自定义头转发给上游，
-//   而 OpenAI 兼容协议的 metadata 字段会被 New API 与 LiteLLM 原样保留，
-//   因此以它作为请求 ID 的可靠载体。
-//   仅处理 JSON 请求体；非 JSON 或解析失败时保持原样，不影响主链路。
+//
+//	跨组件关联不依赖 HTTP 头透传。New API 不会把自定义头转发给上游，
+//	而 OpenAI 兼容协议的 metadata 字段会被 New API 与 LiteLLM 原样保留，
+//	因此以它作为请求 ID 的可靠载体。
+//	仅处理 JSON 请求体；非 JSON 或解析失败时保持原样，不影响主链路。
 func injectRequestIDMetadata(r *http.Request) {
 	requestID := strings.TrimSpace(r.Header.Get(HeaderRequestID))
 	if requestID == "" || r.Body == nil {
@@ -1119,7 +1129,7 @@ func resolveIdentity(r *http.Request) string {
 	if key := r.Header.Get("X-Api-Key"); key != "" {
 		return "key:" + key
 	}
-	host, _, err := splitHostPort(r.RemoteAddr)
+	host, err := splitHostPort(r.RemoteAddr)
 	if err != nil {
 		return "ip:" + r.RemoteAddr
 	}
@@ -1133,14 +1143,16 @@ func resolveIdentity(r *http.Request) string {
 //
 // 返回说明：
 // - [string] host
-// - [string] port
 // - [error] 解析错误
-func splitHostPort(addr string) (string, string, error) {
+//
+// 说明：端口当前不参与任何判定（限流按凭证而非按来源端口），
+// 因此不返回端口值。
+func splitHostPort(addr string) (string, error) {
 	idx := strings.LastIndex(addr, ":")
 	if idx < 0 {
-		return addr, "", fmt.Errorf("缺少端口: %s", addr)
+		return addr, fmt.Errorf("缺少端口: %s", addr)
 	}
-	return addr[:idx], addr[idx+1:], nil
+	return addr[:idx], nil
 }
 
 // isFailureStatus 判断 HTTP 状态码是否计入熔断失败。
@@ -1210,19 +1222,9 @@ func (r *statusRecorder) Flush() {
 	}
 }
 
-// 常量定义：网关对外使用的请求头名称。
-const (
-	// HeaderOneAPIRequestID 是 New API 的响应头名称。
-	// IMPORTANT: New API 只会捕获同名上游响应头作为 upstream_request_id，
-	// 因此 LiteLLM 侧需要回写该头才能打通两侧关联。
-	HeaderOneAPIRequestID = "X-Oneapi-Request-Id"
-)
-
 type contextKey string
 
 const (
-	// ctxKeyRoute 保存本次请求命中的上游名称。
-	ctxKeyRoute contextKey = "route"
 	// ctxKeyScope 保存本次请求的可采集元信息（模型名等）。
 	ctxKeyScope contextKey = "scope"
 )

@@ -177,7 +177,6 @@ func newTestGuard(t *testing.T, store quota.Store, policy QuotaPolicy) *quotaGua
 		policy,
 		quota.DefaultCostWeights(),
 		300,
-		"gateway",
 	)
 }
 
@@ -239,7 +238,7 @@ func TestGuardSettleUsesRealUsage(t *testing.T) {
 	})
 
 	rp := guard.policyFor("auth:abc", "chat")
-	_, err := guard.settle(context.Background(), rp, "consumer|a-1", quota.TokenUsage{
+	err := guard.settle(context.Background(), rp, "consumer|a-1", quota.TokenUsage{
 		Input: 100, Output: 50, Cached: 10,
 	})
 	if err != nil {
@@ -446,7 +445,7 @@ func TestGuardChainModeFlow(t *testing.T) {
 	store := &fakeChainStore{}
 	guard := newQuotaGuard(
 		store, discardLogger(), obsv.New(), newChainTestRegistry(t),
-		QuotaPolicy{Enabled: true}, quota.DefaultCostWeights(), 300, "gateway")
+		QuotaPolicy{Enabled: true}, quota.DefaultCostWeights(), 300)
 
 	rp := guard.policyFor("auth:chain", "chat")
 	if rp.chain == nil {
@@ -480,7 +479,7 @@ func TestGuardChainModeFlow(t *testing.T) {
 		t.Fatalf("链路预占参数不符: %+v", call)
 	}
 
-	if _, err := guard.settle(context.Background(), rp, "auth:chain|req_1",
+	if err := guard.settle(context.Background(), rp, "auth:chain|req_1",
 		quota.TokenUsage{Input: 60, Output: 40}); err != nil {
 		t.Fatalf("链路结算不应报错: %v", err)
 	}
@@ -501,7 +500,7 @@ func TestGuardChainModeFailCloseWithoutChainStore(t *testing.T) {
 	// fakeQuotaStore 未实现 quota.ChainStore。
 	guard := newQuotaGuard(
 		&fakeQuotaStore{}, discardLogger(), obsv.New(), newChainTestRegistry(t),
-		QuotaPolicy{Enabled: true}, quota.DefaultCostWeights(), 300, "gateway")
+		QuotaPolicy{Enabled: true}, quota.DefaultCostWeights(), 300)
 
 	rp := guard.policyFor("auth:chain", "chat")
 	if _, err := guard.reserve(context.Background(), rp, "auth:chain|req_1", 100); err == nil {
@@ -532,7 +531,7 @@ func TestGuardReservationTTLPositive(t *testing.T) {
 		store, discardLogger(), obsv.New(), nil,
 		QuotaPolicy{Enabled: true, Limit: 100, Namespace: "t", Class: "chat"},
 		quota.DefaultCostWeights(),
-		300, "gateway",
+		300,
 	)
 	if guard.reservationTTL <= 0 {
 		t.Fatalf("预占有效期应为正数, got=%d", guard.reservationTTL)

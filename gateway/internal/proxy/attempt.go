@@ -4,10 +4,12 @@ package proxy
 //
 // 核心约束（三条，缺一不可）：
 //
-//  1. 每次尝试必须用独立的 attempt_id：
-//     额度幂等键由 attempt_id 构成，若降级重试复用同一个键，
-//     第二次尝试的预占会命中幂等检查不扣额度，
-//     而上游照样真实消耗 —— 账上记 1 倍、上游花 N 倍，静默超卖。
+//  1. 额度预占在转发循环之外只做一次（见 proxy.go 的 reserve 调用），
+//     因此降级重试不会重复扣额度——账上记 1 次预占、1 次结算。
+//     IMPORTANT: attempt_id 只用于遥测归因（标记这是第几次尝试），
+//     不参与额度幂等键。若未来改成「每次尝试各自预占」，
+//     幂等键必须改用 attempt_id，否则第二次尝试的预占会命中幂等检查
+//     不扣额度，而上游照样真实消耗 —— 账上记 1 倍、上游花 N 倍，静默超卖。
 //
 //  2. 只有「还没写出响应体」的失败才能降级：
 //     SSE 场景下一旦写出首字节，客户端已经在消费流，
@@ -22,7 +24,6 @@ import (
 	"time"
 
 	"github.com/magicCzc/EATC/gateway/internal/config"
-	"github.com/magicCzc/EATC/gateway/internal/telemetry"
 )
 
 // attemptOutcome 是一次上游尝试的结果。
@@ -51,8 +52,6 @@ type attemptOutcome struct {
 //   - cand: [config.UpstreamConfig] 候选上游配置
 //   - ids: [RequestIDs] 请求标识集合
 //   - scope: [*requestScope] 请求作用域
-//   - base: [telemetry.Event] 用量事件基线
-//   - start: [time.Time] 请求开始时刻
 //   - attemptIdx: [int] 第几次尝试（从 0 开始）
 //
 // 返回说明：
@@ -68,8 +67,6 @@ func (h *Handler) attemptForward(
 	cand config.UpstreamConfig,
 	ids RequestIDs,
 	scope *requestScope,
-	base telemetry.Event,
-	start time.Time,
 	attemptIdx int,
 ) attemptOutcome {
 	// 本次尝试的上游熔断器（按上游名隔离）。
@@ -79,10 +76,10 @@ func (h *Handler) attemptForward(
 		h.log.Warn("上游处于熔断状态，跳过",
 			"upstream", cand.Name, "request_id", ids.RequestID)
 		return attemptOutcome{
-			status:      http.StatusServiceUnavailable,
+			status:       http.StatusServiceUnavailable,
 			upstreamName: cand.Name,
-			failed:      true,
-			breaker:     brk,
+			failed:       true,
+			breaker:      brk,
 		}
 	}
 
@@ -93,16 +90,6 @@ func (h *Handler) attemptForward(
 	deployment, provider, upstreamModel := h.deploymentMeta(scope.model, cand.Name)
 	if upstreamModel != "" {
 		rewriteModelInBody(r, upstreamModel)
-	}
-
-	// 每次尝试一个独立的 attempt_id。
-	//
-	// IMPORTANT: 这是防超卖的关键——额度幂等键含 attempt_id，
-	// 复用同一个键会让降级重试的预占被幂等检查吞掉。
-	attemptIDs := ids
-	if attemptIdx > 0 {
-		attemptIDs.AttemptID = ids.RequestID + "-a" + itoa(int64(attemptIdx+1))
-		attemptIDs.IdempotencyKey = ids.Consumer + idempotencySeparator + attemptIDs.AttemptID
 	}
 
 	rp := h.getProxy(cand.Name, &cand)
@@ -139,14 +126,12 @@ func (h *Handler) attemptForward(
 
 	// 记录部署归因信息，供遥测使用。
 	//
-	// IMPORTANT: 通过指针写入 scope.attemptCount（P6-4 修复）。
-	// 此前 base 是值传递，这里对 AttemptCount 的修改传不回外层，
-	// 导致 request_events.attempt_count 恒为 1——
-	// 降级链明明发生了，账面上却永远是「只试了一次」。
-	base.Deployment = deployment
-	base.Provider = provider
-	base.AttemptCount = attemptIdx + 1
+	// IMPORTANT: 必须写进指针作用域（scope），不能写 base。
+	// base 是 telemetry.Event 的值拷贝，写入在函数返回时即丢失，
+	// 导致遥测里的 deployment/provider 恒为空（P6-4 同类缺陷）。
 	scope.attemptCount = attemptIdx + 1
+	scope.deployment = deployment
+	scope.provider = provider
 
 	h.log.Debug("上游尝试完成",
 		"request_id", ids.RequestID,

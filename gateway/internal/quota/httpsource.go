@@ -19,8 +19,9 @@ import (
 //     并等待下一个周期重试。
 //
 // 为什么用拉取而不是控制面推送：
-//   网关是无状态进程，拉取让网关重启、扩缩容都无需控制面感知；
-//   5 秒级轮询延迟对预算热更新完全够用（预算不是毫秒级敏感操作）。
+//
+//	网关是无状态进程，拉取让网关重启、扩缩容都无需控制面感知；
+//	5 秒级轮询延迟对预算热更新完全够用（预算不是毫秒级敏感操作）。
 type RemoteSource struct {
 	// endpoint 是规则接口完整 URL。
 	endpoint string
@@ -34,12 +35,6 @@ type RemoteSource struct {
 	log *slog.Logger
 }
 
-// remoteBucket 是链桶的下发形态。
-type remoteBucket struct {
-	SubjectID string `json:"subject_id"`
-	Limit     int64  `json:"limit"`
-}
-
 // remoteRule 是单条规则的下发形态。
 //
 // 说明：字段与 TenantRule 的 json 标签一致，
@@ -49,8 +44,8 @@ type remoteRule = TenantRule
 
 // remoteRuleset 是规则集的下发形态。
 type remoteRuleset struct {
-	GeneratedAt time.Time    `json:"generated_at"`
-	Revision    string       `json:"revision"`
+	GeneratedAt time.Time     `json:"generated_at"`
+	Revision    string        `json:"revision"`
 	Rules       []*remoteRule `json:"rules"`
 }
 

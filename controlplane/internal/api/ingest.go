@@ -454,6 +454,7 @@ func (h *ingestHandler) handleRevokeCredential(
 //	避免中途失败留下「旧凭证已废、新凭证未发」的不可用窗口。
 //
 // IMPORTANT: 新凭证明文只在本次响应中出现一次，
+//
 //	系统内不留存明文——丢失后只能再次轮换。
 func (h *ingestHandler) handleRotateCredential(
 	w http.ResponseWriter, r *http.Request) {

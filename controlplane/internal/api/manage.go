@@ -894,7 +894,7 @@ func (h *manageHandler) buildUsageFilter(
 	}
 
 	filter := &store.UsageFilter{
-		TenantID:   tenantID,
+		TenantID:    tenantID,
 		SubjectType: q.Get("subject_type"),
 		ModelSlug:   q.Get("model"),
 		Interval:    q.Get("interval"),

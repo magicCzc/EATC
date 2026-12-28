@@ -374,6 +374,7 @@ func (h *orgHandler) handleSubjectChain(w http.ResponseWriter, r *http.Request) 
 // 返回说明：
 //   - [int64] 解析出的整数
 //   - [bool] 是否解析成功（失败时已写出错误响应）
+//
 // pathInt64 解析路径中的整型参数。
 //
 // 参数说明：

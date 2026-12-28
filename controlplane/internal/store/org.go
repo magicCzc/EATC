@@ -19,8 +19,9 @@ var ErrConflict = errors.New("记录已存在")
 // ErrInvalidSubject 表示主体类型非法。
 //
 // 说明：
-//   这是调用方的参数错误（而非服务端故障），
-//   上层据此返回 422 而不是 500。
+//
+//	这是调用方的参数错误（而非服务端故障），
+//	上层据此返回 422 而不是 500。
 var ErrInvalidSubject = errors.New("主体类型非法")
 
 // ErrOrgHasChildren 表示组织层级节点下仍有子节点，不能删除。
@@ -164,7 +165,8 @@ FROM tenants WHERE id = $1`
 //   - [error] 不存在返回 ErrNotFound
 //
 // 说明：
-//   登录时用户按 slug 指定目标企业，避免前端先查一遍企业列表再提交 ID。
+//
+//	登录时用户按 slug 指定目标企业，避免前端先查一遍企业列表再提交 ID。
 func (d *DB) GetTenantBySlug(
 	ctx context.Context,
 	slug string,
@@ -230,8 +232,9 @@ FROM tenants ORDER BY id`
 //   - [error] 执行失败时的错误
 //
 // 说明：
-//   物化路径与深度由服务端根据父节点推导，
-//   不接受调用方直接指定，避免路径与实际层级不一致。
+//
+//	物化路径与深度由服务端根据父节点推导，
+//	不接受调用方直接指定，避免路径与实际层级不一致。
 func (d *DB) CreateDepartment(
 	ctx context.Context,
 	tenantID, parentID int64,
@@ -239,7 +242,7 @@ func (d *DB) CreateDepartment(
 ) (*Department, error) {
 	// 推导父节点的路径与深度。
 	var (
-		parentPath string
+		parentPath  string
 		parentDepth int
 	)
 	if parentID > 0 {
@@ -477,9 +480,10 @@ FROM applications WHERE tenant_id = $1 ORDER BY id`
 //   - [error] 主体不存在时的错误
 //
 // 说明：
-//   这是「部门 → 项目 → 应用」四层聚合预算的数据基础：
-//   预算生效时需要同时知道该应用的上层部门与项目，
-//   以便逐层做 min(parent, child) 继承计算。
+//
+//	这是「部门 → 项目 → 应用」四层聚合预算的数据基础：
+//	预算生效时需要同时知道该应用的上层部门与项目，
+//	以便逐层做 min(parent, child) 继承计算。
 func (d *DB) SubjectChain(
 	ctx context.Context,
 	subjectType string,
@@ -849,14 +853,15 @@ func valueOrZero(v *int64) int64 {
 //   - [error] 转换后的错误
 //
 // 说明：
-//   唯一约束冲突（23505）统一映射为 ErrConflict，
-//   上层据此返回 409 而不是 500——重复 slug 是调用方的问题。
+//
+//	唯一约束冲突（23505）统一映射为 ErrConflict，
+//	上层据此返回 409 而不是 500——重复 slug 是调用方的问题。
 func wrapWriteError(err error, msg string) error {
 	if err == nil {
 		return nil
 	}
 	if isUniqueViolation(err) {
-		return fmt.Errorf("%w: %v", ErrConflict, err)
+		return fmt.Errorf("%w: %w", ErrConflict, err)
 	}
 	if isForeignKeyViolation(err) {
 		// 外键冲突是「还有别的东西在引用它」，属于可解释的业务约束。

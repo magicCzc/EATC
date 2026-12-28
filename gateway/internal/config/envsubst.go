@@ -21,21 +21,18 @@ var envPlaceholderPattern = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(?::
 //
 // 返回说明：
 //   - [string] 展开后的字符串
-//   - [bool] 是否命中了占位符。调用方据此决定是否需要输出提醒日志
 //
 // 使用示例：
 // >>> expandEnv("${EATC_UPSTREAM_CREDENTIAL}")
-// ("", true)
+// ""
 // >>> expandEnv("${EATC_UPSTREAM_CREDENTIAL:-sk-placeholder}")
-// ("sk-placeholder", true)
-func expandEnv(value string) (string, bool) {
+// "sk-placeholder"
+func expandEnv(value string) string {
 	if !strings.Contains(value, "${") {
-		return value, false
+		return value
 	}
 
-	matched := false
-	expanded := envPlaceholderPattern.ReplaceAllStringFunc(value, func(token string) string {
-		matched = true
+	return envPlaceholderPattern.ReplaceAllStringFunc(value, func(token string) string {
 		groups := envPlaceholderPattern.FindStringSubmatch(token)
 		envName := groups[1]
 		fallback := groups[2]
@@ -45,7 +42,6 @@ func expandEnv(value string) (string, bool) {
 		}
 		return fallback
 	})
-	return expanded, matched
 }
 
 // applyEnvOverrides 用环境变量覆盖敏感配置项。

@@ -17,13 +17,12 @@ package proxy
 //	3. 转发失败（连接错误 / 5xx）时按候选链顺序降级到下一个；
 //	4. 全部候选失败才向调用方返回错误。
 //
-// IMPORTANT: 降级会产生多次真实上游调用，
-// 因此额度幂等键必须按「尝试」区分（attempt_id），
-// 否则第二次尝试命中幂等检查不扣额度，账上记 1 倍、上游花 N 倍。
+// IMPORTANT: 降级会产生多次真实上游调用，但额度预占在降级循环之外只做一次，
+// 因此账上记 1 倍预占、1 倍结算，不会因重试而超卖。
+// 详见 attempt.go 文件头的约束说明。
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -56,47 +55,7 @@ func itoa(v int64) string {
 	return strconv.FormatInt(v, 10)
 }
 
-// ctxKeyRouteScope 是路由作用域在 context 中的键。
-type ctxKeyRouteScope struct{}
-
-// routeScope 承载本次请求的路由决策上下文。
-//
-// 说明：ReverseProxy 内部会克隆请求，
-// 局部变量无法跨到 Director 里，因此通过 context 传递。
-type routeScope struct {
-	// upstream 是本次实际选中的上游名称。
-	upstream string
-	// upstreamModel 是发往该上游的真实模型名。
-	//
-	// 说明：调用方写的是逻辑模型名（如 "eatc-main"），
-	// 上游只认自己的模型名（如 "gpt-4o"），转发前必须改写。
-	upstreamModel string
-	// deployment 是部署名，写入遥测用于成本归因。
-	deployment string
-	// provider 是供应商标识，写入遥测用于成本归因。
-	provider string
-}
-
-// upstreamFor 产出转发目标。
-//
-// 参数说明：
-//   - upstream: [string] 网关上游名称
-//   - deployment: [string] 部署名
-//   - provider: [string] 供应商标识
-//   - upstreamModel: [string] 上游真实模型名
-//
-// 返回说明：
-//   - [*routeScope] 路由作用域
-func newRouteScope(upstream, deployment, provider, upstreamModel string) *routeScope {
-	return &routeScope{
-		upstream:      upstream,
-		deployment:    deployment,
-		provider:      provider,
-		upstreamModel: upstreamModel,
-	}
-}
-
-// resolveCandidates 解析本次请求的候选上游链。
+// resolveCandidates 解析本次请求的候选上游链.
 //
 // 参数说明：
 //   - model: [string] 请求体里的逻辑模型名
@@ -187,30 +146,6 @@ func (h *Handler) deploymentMeta(model, upstreamName string) (string, string, st
 		}
 	}
 	return upstreamName, "", ""
-}
-
-// withRouteScope 把路由作用域挂到请求 context 上。
-//
-// 参数说明：
-//   - r: [*http.Request] 请求
-//   - scope: [*routeScope] 路由作用域
-//
-// 返回说明：
-//   - [*http.Request] 携带作用域的新请求
-func withRouteScope(r *http.Request, scope *routeScope) *http.Request {
-	return r.WithContext(context.WithValue(r.Context(), ctxKeyRouteScope{}, scope))
-}
-
-// routeScopeFrom 从请求 context 取出路由作用域。
-//
-// 参数说明：
-//   - r: [*http.Request] 请求
-//
-// 返回说明：
-//   - [*routeScope] 路由作用域；不存在时返回 nil
-func routeScopeFrom(r *http.Request) *routeScope {
-	scope, _ := r.Context().Value(ctxKeyRouteScope{}).(*routeScope)
-	return scope
 }
 
 // rewriteModelInBody 改写请求体里的 model 字段。

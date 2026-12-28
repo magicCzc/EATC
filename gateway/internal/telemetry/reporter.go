@@ -7,11 +7,11 @@
 //
 // 设计要点（对齐 PRD 中「上报不得影响转发链路」的约束）：
 //
-//	1. 绝不阻塞响应路径。投递使用有界 channel + 非阻塞 select，
-//	   队列满时丢弃并计数，而不是让调用方等待。
-//	2. 绝不上报伪造数据。只有上游真实返回 usage 时才带 Token 数，
-//	   measurement_type 相应为 ACTUAL；否则一律 UNKNOWN 且 Token 置零。
-//	3. 失败不阻断业务。上报失败只记日志并计数，业务请求照常返回。
+//  1. 绝不阻塞响应路径。投递使用有界 channel + 非阻塞 select，
+//     队列满时丢弃并计数，而不是让调用方等待。
+//  2. 绝不上报伪造数据。只有上游真实返回 usage 时才带 Token 数，
+//     measurement_type 相应为 ACTUAL；否则一律 UNKNOWN 且 Token 置零。
+//  3. 失败不阻断业务。上报失败只记日志并计数，业务请求照常返回。
 package telemetry
 
 import (
@@ -387,7 +387,8 @@ func (r *Reporter) Stats() Stats {
 //   - [error] 关闭过程中的错误（已尽力而为，不阻断退出）
 //
 // 说明：
-//   最多等待 5 秒，避免进程退出被上报拖住。
+//
+//	最多等待 5 秒，避免进程退出被上报拖住。
 func (r *Reporter) Close() error {
 	if !r.closed.CompareAndSwap(false, true) {
 		return nil

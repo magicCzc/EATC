@@ -122,7 +122,7 @@ VALUES ($1, $2, $3, 'tenant', $3, 'gpt-test', 1, 123.45, 'CNY', $4)`,
 
 	// 用例 3：按模型过滤。
 	modelStats, err := db.QueryUsage(ctx, &UsageFilter{
-		TenantID: tenantID,
+		TenantID:  tenantID,
 		ModelSlug: "gpt-test",
 	})
 	if err != nil {
@@ -134,7 +134,7 @@ VALUES ($1, $2, $3, 'tenant', $3, 'gpt-test', 1, 123.45, 'CNY', $4)`,
 
 	// 用例 4：不存在的模型过滤应返回空结果，而不是报错。
 	emptyStats, err := db.QueryUsage(ctx, &UsageFilter{
-		TenantID: tenantID,
+		TenantID:  tenantID,
 		ModelSlug: "no-such-model",
 	})
 	if err != nil {

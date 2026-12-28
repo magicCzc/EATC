@@ -281,25 +281,6 @@ func isRejectedEvent(status string) bool {
 	return strings.EqualFold(strings.TrimSpace(status), "rejected")
 }
 
-// resolveIngestOwner 解析事件归属的企业与应用。
-//
-// 参数说明：
-//   - ctx: [context.Context] 上下文
-//   - consumerHash: [string] 凭证哈希
-//
-// 返回说明：
-//   - [int64] 企业 ID，0 表示未解析到
-//   - [int64] 应用 ID，0 表示未解析到
-//   - [error] 解析失败时的错误
-func (d *DB) resolveIngestOwner(
-	ctx context.Context,
-	consumerHash string,
-) (int64, int64, error) {
-	tenantID, applicationID, _, err := d.resolveIngestOwnerWithCredential(
-		ctx, consumerHash)
-	return tenantID, applicationID, err
-}
-
 // resolveIngestOwnerWithCredential 解析事件归属，并返回命中的凭证 ID。
 //
 // 参数说明：

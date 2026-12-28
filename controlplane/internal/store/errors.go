@@ -24,8 +24,9 @@ var ErrHasReference = errors.New("该资源仍被其它资源引用")
 //   - [bool] 是否为唯一约束冲突
 //
 // 说明：
-//   pgx v5 的 PgError 通过 errors.As 取出，
-//   直接类型断言在包装错误时会失效。
+//
+//	pgx v5 的 PgError 通过 errors.As 取出，
+//	直接类型断言在包装错误时会失效。
 func isUniqueViolation(err error) bool {
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) {
@@ -58,8 +59,9 @@ func isForeignKeyViolation(err error) bool {
 //   - [string] 描述文本
 //
 // 说明：
-//   PostgreSQL 的错误信息里通常带 SQLSTATE，
-//   保留它能大幅缩短定位时间。
+//
+//	PostgreSQL 的错误信息里通常带 SQLSTATE，
+//	保留它能大幅缩短定位时间。
 func describeError(err error) string {
 	if err == nil {
 		return ""

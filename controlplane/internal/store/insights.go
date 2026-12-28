@@ -165,7 +165,7 @@ LIMIT $7`
 	}
 
 	// 成本单独聚合（表结构不同，无法与上面合并）。
-	costs, err := d.queryCostSummary(ctx, f, bucketExpr, limit)
+	costs, err := d.queryCostSummary(ctx, f)
 	if err != nil {
 		return nil, err
 	}
@@ -178,8 +178,6 @@ LIMIT $7`
 // 参数说明：
 //   - ctx: [context.Context] 上下文
 //   - f: [*UsageFilter] 过滤条件
-//   - bucketExpr: [string] 时间桶表达式
-//   - limit: [int] 返回行数上限
 //
 // 返回说明：
 //   - [float64] 总成本金额，单位「分」
@@ -187,8 +185,6 @@ LIMIT $7`
 func (d *DB) queryCostSummary(
 	ctx context.Context,
 	f *UsageFilter,
-	bucketExpr string,
-	limit int,
 ) (float64, error) {
 	const q = `
 SELECT COALESCE(sum(cost_amount), 0)
@@ -378,7 +374,7 @@ type AttemptStep struct {
 	// LatencyMs 是本次尝试耗时。
 	LatencyMs int `json:"latency_ms"`
 	// InputTokens / OutputTokens / CachedTokens 是本次真实用量。
-	InputTokens int64 `json:"input_tokens"`
+	InputTokens  int64 `json:"input_tokens"`
 	OutputTokens int64 `json:"output_tokens"`
 	CachedTokens int64 `json:"cached_tokens"`
 	// MeasurementType 是测量类型：ACTUAL / ESTIMATED / UNKNOWN。

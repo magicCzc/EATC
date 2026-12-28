@@ -137,13 +137,14 @@ func (m *Migrator) Migrations() []Migration {
 // 返回说明：
 //   - [error] 执行失败时的错误
 func (m *Migrator) EnsureTable(ctx context.Context) error {
-	const ddl = `
-CREATE TABLE IF NOT EXISTS schema_migrations (
+	// 说明：表名用常量拼进 DDL，避免「常量与硬编码字符串各写一份」导致漂移。
+	ddl := fmt.Sprintf(`
+CREATE TABLE IF NOT EXISTS %s (
     version     INTEGER PRIMARY KEY,
     name        TEXT        NOT NULL,
     checksum    TEXT        NOT NULL,
     applied_at  TIMESTAMPTZ NOT NULL DEFAULT now()
-)`
+)`, migrationTable)
 	if _, err := m.db.pool.Exec(ctx, ddl); err != nil {
 		return fmt.Errorf("创建迁移记录表失败: %w", err)
 	}
@@ -160,7 +161,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 //   - [error] 查询失败时的错误
 func (m *Migrator) appliedVersions(ctx context.Context) (map[int]string, error) {
 	rows, err := m.db.pool.Query(ctx,
-		"SELECT version, checksum FROM schema_migrations")
+		"SELECT version, checksum FROM "+migrationTable)
 	if err != nil {
 		return nil, fmt.Errorf("查询已执行迁移失败: %w", err)
 	}
@@ -261,9 +262,9 @@ func (m *Migrator) applyOne(ctx context.Context, mig Migration) error {
 		return fmt.Errorf("执行迁移 %04d_%s 失败: %w", mig.Version, mig.Name, err)
 	}
 
-	const insert = `
-INSERT INTO schema_migrations (version, name, checksum)
-VALUES ($1, $2, $3)`
+	insert := fmt.Sprintf(`
+INSERT INTO %s (version, name, checksum)
+VALUES ($1, $2, $3)`, migrationTable)
 	if _, err := tx.Exec(ctx, insert, mig.Version, mig.Name, mig.Checksum); err != nil {
 		return fmt.Errorf(
 			"登记迁移 %04d_%s 失败: %w", mig.Version, mig.Name, err)
@@ -339,7 +340,7 @@ func (m *Migrator) Status(ctx context.Context) ([]Status, error) {
 //   - [error] 查询失败时的错误
 func (m *Migrator) appliedTimes(ctx context.Context) (map[int]*string, error) {
 	rows, err := m.db.pool.Query(ctx,
-		"SELECT version, applied_at::text FROM schema_migrations")
+		"SELECT version, applied_at::text FROM "+migrationTable)
 	if err != nil {
 		return nil, fmt.Errorf("查询迁移执行时间失败: %w", err)
 	}

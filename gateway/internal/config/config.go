@@ -15,13 +15,13 @@ import (
 
 // Config 是网关的完整配置。
 type Config struct {
-	Server   ServerConfig   `yaml:"server"`
-	Upstreams []UpstreamConfig `yaml:"upstreams"`
-	Routes   []RouteConfig  `yaml:"routes"`
-	RateLimit RateLimitConfig `yaml:"ratelimit"`
+	Server         ServerConfig         `yaml:"server"`
+	Upstreams      []UpstreamConfig     `yaml:"upstreams"`
+	Routes         []RouteConfig        `yaml:"routes"`
+	RateLimit      RateLimitConfig      `yaml:"ratelimit"`
 	CircuitBreaker CircuitBreakerConfig `yaml:"circuit_breaker"`
-	Metrics  MetricsConfig  `yaml:"metrics"`
-	Quota    QuotaConfig    `yaml:"quota"`
+	Metrics        MetricsConfig        `yaml:"metrics"`
+	Quota          QuotaConfig          `yaml:"quota"`
 	// PolicyRules 是 TPM/RPM 限流（策略下发）配置。
 	//
 	// 说明：策略规则（policy_rules 表）由控制面按 published 状态
@@ -65,9 +65,10 @@ type Config struct {
 //   - string: 绝对路径；p 本身是绝对路径或无配置文件时原样返回
 //
 // 说明：
-//   相对路径一律以「配置文件所在目录」为基准解析，
-//   与进程从哪里启动无关——网关既可能从项目根启动
-//   （README 的用法），也可能从 runtime 目录启动（启动脚本用法）。
+//
+//	相对路径一律以「配置文件所在目录」为基准解析，
+//	与进程从哪里启动无关——网关既可能从项目根启动
+//	（README 的用法），也可能从 runtime 目录启动（启动脚本用法）。
 func (c *Config) ResolvePath(p string) string {
 	if p == "" || filepath.IsAbs(p) {
 		return p
@@ -406,9 +407,9 @@ func Default() *Config {
 			Burst:      2,
 		},
 		CircuitBreaker: CircuitBreakerConfig{
-			Enabled:           true,
-			FailureThreshold:  5,
-			Cooldown:           30 * time.Second,
+			Enabled:          true,
+			FailureThreshold: 5,
+			Cooldown:         30 * time.Second,
 		},
 		Metrics: MetricsConfig{
 			Enabled: true,
@@ -429,17 +430,17 @@ func Default() *Config {
 			CachedWeight:   0,
 		},
 		PolicyRules: PolicyRulesConfig{
-			Enabled:    false,
-			RedisAddr:  "127.0.0.1:6379",
-			RedisDB:    0,
-			KeyPrefix:  "eatc:tl",
-			WindowSec:  60,
-			FailOpen:   boolPtr(true),
+			Enabled:   false,
+			RedisAddr: "127.0.0.1:6379",
+			RedisDB:   0,
+			KeyPrefix: "eatc:tl",
+			WindowSec: 60,
+			FailOpen:  boolPtr(true),
 		},
 		RouteRules: RouteRulesConfig{
-			Enabled:         false,
+			Enabled:           false,
 			RulesPollInterval: 5,
-			FallbackEnabled: true,
+			FallbackEnabled:   true,
 		},
 		CredentialAuth: CredentialAuthConfig{
 			Enabled:             false,
@@ -461,12 +462,12 @@ func Default() *Config {
 			FailOpen: false,
 		},
 		Telemetry: TelemetryConfig{
-			Enabled:        false,
+			Enabled:         false,
 			ControlPlaneURL: "http://127.0.0.1:8081",
-			QueueSize:      4096,
-			BatchSize:      50,
-			FlushInterval:  2,
-			RequestTimeout: 5,
+			QueueSize:       4096,
+			BatchSize:       50,
+			FlushInterval:   2,
+			RequestTimeout:  5,
 		},
 		ResponseCache: ResponseCacheConfig{
 			Enabled:   false,
@@ -511,11 +512,9 @@ func Load(path string) (*Config, error) {
 
 	// 展开 YAML 里的 ${VAR} / ${VAR:-default} 环境变量占位符。
 	// 逐个敏感字段处理，避免把占位符写进日志或错误信息。
-	expanded, _ := expandEnv(cfg.Telemetry.ServiceToken)
-	cfg.Telemetry.ServiceToken = expanded
+	cfg.Telemetry.ServiceToken = expandEnv(cfg.Telemetry.ServiceToken)
 	for i := range cfg.Upstreams {
-		expanded, _ := expandEnv(cfg.Upstreams[i].Credential)
-		cfg.Upstreams[i].Credential = expanded
+		cfg.Upstreams[i].Credential = expandEnv(cfg.Upstreams[i].Credential)
 	}
 
 	// 环境变量优先级高于 YAML，用于生产环境注入真实凭据。

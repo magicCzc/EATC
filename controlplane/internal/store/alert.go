@@ -427,7 +427,7 @@ ORDER BY ar.id`
 	out := make([]BudgetEvalRow, 0, 16)
 	for rows.Next() {
 		var (
-			row      BudgetEvalRow
+			row        BudgetEvalRow
 			rawWeights []byte
 		)
 		if err := rows.Scan(&row.RuleID, &row.TenantID, &row.SubjectType,

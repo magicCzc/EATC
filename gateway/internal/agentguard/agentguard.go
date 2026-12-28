@@ -324,8 +324,8 @@ func (s *Source) Fetch(ctx context.Context) error {
 	}
 
 	var envelope struct {
-		Code int            `json:"code"`
-		Msg  string         `json:"message"`
+		Code int             `json:"code"`
+		Msg  string          `json:"message"`
 		Data json.RawMessage `json:"data"`
 	}
 	if err := json.Unmarshal(body, &envelope); err != nil {
@@ -397,10 +397,10 @@ func NewVerifier(table *Table, failOpen bool) *Verifier {
 //
 // 判定顺序：
 //
-//	1. 未声明智能体身份 → 放行（不是所有调用都来自智能体）
-//	2. 名单从未加载过 → 按 failOpen/failClose 决定
-//	3. 名单已加载，命中熔断 → 拒绝（agent_disabled）
-//	4. 名单已加载，未命中 → 放行
+//  1. 未声明智能体身份 → 放行（不是所有调用都来自智能体）
+//  2. 名单从未加载过 → 按 failOpen/failClose 决定
+//  3. 名单已加载，命中熔断 → 拒绝（agent_disabled）
+//  4. 名单已加载，未命中 → 放行
 func (v *Verifier) Verify(tenantID int64, slug string) Result {
 	slug = strings.TrimSpace(slug)
 	if slug == "" {

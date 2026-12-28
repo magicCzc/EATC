@@ -45,8 +45,9 @@ type Config struct {
 //   - [string] 绝对路径；p 本身是绝对路径或无配置文件时原样返回
 //
 // 说明：
-//   相对路径一律以「配置文件所在目录」为基准解析，
-//   与进程从哪里启动无关。
+//
+//	相对路径一律以「配置文件所在目录」为基准解析，
+//	与进程从哪里启动无关。
 func (c *Config) ResolvePath(p string) string {
 	if p == "" || filepath.IsAbs(p) {
 		return p
@@ -165,11 +166,11 @@ func Default() *Config {
 			ShutdownTimeout: 15 * time.Second,
 		},
 		Database: DatabaseConfig{
-			DSN:               "postgres://eatc:eatc@127.0.0.1:5432/eatc?sslmode=disable",
-			MaxConns:          10,
-			MinConns:          2,
-			ConnectTimeout:    10 * time.Second,
-			StatementTimeout:  30 * time.Second,
+			DSN:              "postgres://eatc:eatc@127.0.0.1:5432/eatc?sslmode=disable",
+			MaxConns:         10,
+			MinConns:         2,
+			ConnectTimeout:   10 * time.Second,
+			StatementTimeout: 30 * time.Second,
 		},
 		Log: LogConfig{
 			Level:  "info",
@@ -233,8 +234,7 @@ func Load(path string) (*Config, error) {
 		&cfg.Ingest.ServiceToken,
 		&cfg.SSO.ClientSecret,
 	} {
-		expanded, _ := expandEnv(*field)
-		*field = expanded
+		*field = expandEnv(*field)
 	}
 
 	// 环境变量优先级高于 YAML，用于生产环境注入真实凭据。

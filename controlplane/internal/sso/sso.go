@@ -2,12 +2,12 @@
 //
 // 职责边界（与用户确认的方案一致）：
 //
-//	1. SSO 只负责「你是谁」——通过 OIDC Authorization Code Flow
-//	   向外部 IdP 验证用户身份；
-//	2. 验证成功后控制面签发【自有 JWT】——现有 RBAC/租户边界/
-//	   前端刷新机制零改动，IdP 的 token 绝不透传给前端；
-//	3. JIT（Just-In-Time）自动开通——首次登录按 (issuer, subject)
-//	   自动建号并挂默认角色，无需管理员预先建号。
+//  1. SSO 只负责「你是谁」——通过 OIDC Authorization Code Flow
+//     向外部 IdP 验证用户身份；
+//  2. 验证成功后控制面签发【自有 JWT】——现有 RBAC/租户边界/
+//     前端刷新机制零改动，IdP 的 token 绝不透传给前端；
+//  3. JIT（Just-In-Time）自动开通——首次登录按 (issuer, subject)
+//     自动建号并挂默认角色，无需管理员预先建号。
 //
 // 授权码流程（生活化比喻：取快递）：
 //
@@ -237,7 +237,7 @@ func (c *Client) Exchange(ctx context.Context, code string) (*IDTokenClaims, err
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := c.httpc.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrCodeExchange, err)
+		return nil, fmt.Errorf("%w: %w", ErrCodeExchange, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))

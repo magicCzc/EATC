@@ -260,7 +260,7 @@ func TestAuthFlowAndRBAC(t *testing.T) {
 	}
 
 	// 5. 用令牌访问 /auth/me → 200。
-	code, resp = doRequest(t, h, http.MethodGet, "/api/v1/auth/me",
+	code, _ = doRequest(t, h, http.MethodGet, "/api/v1/auth/me",
 		login.AccessToken, nil)
 	if code != http.StatusOK {
 		t.Fatalf("带令牌访问应返回 200, 实际 %d", code)

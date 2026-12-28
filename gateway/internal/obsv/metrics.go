@@ -249,7 +249,9 @@ func (m *Metrics) ObserveFirstToken(upstream, path string, latency time.Duration
 // - cachedTokens: [int] 命中上游提示词缓存的 Token 数
 //
 // 说明：
-//   只有拿到真实 usage 才调用本方法。上游未返回 usage 时不调用，
+//
+//	只有拿到真实 usage 才调用本方法。上游未返回 usage 时不调用，
+//
 // 绝不用估算值冒充真实消耗。
 func (m *Metrics) AddTokens(upstream, model string, inputTokens, outputTokens, cachedTokens int) {
 	// NOTE: 缓存命中率由 PromQL 计算：rate(cached) / rate(input)。
@@ -291,9 +293,9 @@ func (m *Metrics) IncRateLimited(upstream string) {
 // IncAuthRejected 记录一次入口鉴权拒绝。
 //
 // 参数说明：
-// - upstream: [string] 上游名称
-// - reason: [string] 拒绝原因（missing_credential / invalid_credential /
-//   catalog_unavailable）
+//   - upstream: [string] 上游名称
+//   - reason: [string] 拒绝原因（missing_credential / invalid_credential /
+//     catalog_unavailable）
 func (m *Metrics) IncAuthRejected(upstream, reason string) {
 	m.authRejected.WithLabelValues(upstream, reason).Inc()
 }

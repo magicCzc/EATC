@@ -55,9 +55,14 @@ type quotaGuard struct {
 	weights quota.CostWeights
 	// reservationTTL 是默认预占有效期（秒）。
 	reservationTTL int64
-	// upstream 是本守卫归属的上游名称，用于指标标签。
-	upstream string
 }
+
+// quotaMetricUpstream 是额度指标的上游标签值。
+//
+// 说明：额度守卫是网关级组件（一个网关一套额度规则），
+// 不随转发目标变化，因此标签恒为 "gateway"。
+// 保留标签维度是为了让指标结构能容纳未来的多网关实例聚合。
+const quotaMetricUpstream = "gateway"
 
 // QuotaPolicy 描述额度判定策略。
 type QuotaPolicy struct {
@@ -130,7 +135,6 @@ func (rp *resolvedPolicy) scope() quota.Scope {
 //   - policy: [QuotaPolicy] 静态策略或注册表模式基底
 //   - weights: [quota.CostWeights] 默认计费权重
 //   - reservationTTL: [int64] 默认预占有效期（秒）
-//   - upstream: [string] 上游名称（指标标签）
 //
 // 返回说明：
 //   - [*quotaGuard] 额度守卫实例
@@ -142,7 +146,6 @@ func newQuotaGuard(
 	policy QuotaPolicy,
 	weights quota.CostWeights,
 	reservationTTL int64,
-	upstream string,
 ) *quotaGuard {
 	return &quotaGuard{
 		store: store,
@@ -156,7 +159,6 @@ func newQuotaGuard(
 		policy:         policy,
 		weights:        weights,
 		reservationTTL: reservationTTL,
-		upstream:       upstream,
 	}
 }
 
@@ -184,9 +186,10 @@ func asChainStore(store quota.Store) quota.ChainStore {
 //   - [*resolvedPolicy] 本次请求的生效策略
 //
 // 说明：
-//   注册表模式：查租户规则，类别限额覆盖默认限额，
-//   权重与 FailOpen 未设置时继承全局默认。
-//   静态模式：直接返回构造时的单一策略。
+//
+//	注册表模式：查租户规则，类别限额覆盖默认限额，
+//	权重与 FailOpen 未设置时继承全局默认。
+//	静态模式：直接返回构造时的单一策略。
 func (g *quotaGuard) policyFor(consumer, class string) *resolvedPolicy {
 	if g.registry == nil {
 		p := g.policy
@@ -278,7 +281,7 @@ func (g *quotaGuard) reserve(
 		result, err := g.chainStore.ReserveChain(
 			ctx, rp.policy.Namespace, rp.chain, idemKey, cost, rp.ttl)
 		if err == nil {
-			g.metrics.AddQuotaReserved(g.upstream, cost)
+			g.metrics.AddQuotaReserved(quotaMetricUpstream, cost)
 			return result, nil
 		}
 		return g.handleReserveError(rp, err)
@@ -286,7 +289,7 @@ func (g *quotaGuard) reserve(
 
 	result, err := g.store.Reserve(ctx, rp.scope(), rp.policy.Limit, idemKey, cost, rp.ttl)
 	if err == nil {
-		g.metrics.AddQuotaReserved(g.upstream, cost)
+		g.metrics.AddQuotaReserved(quotaMetricUpstream, cost)
 		return result, nil
 	}
 	return g.handleReserveError(rp, err)
@@ -330,38 +333,38 @@ func (g *quotaGuard) handleReserveError(rp *resolvedPolicy, err error) (quota.Re
 //   - usage: [quota.TokenUsage] 真实 Token 用量
 //
 // 返回说明：
-//   - [quota.SettleResult] 结算结果
 //   - [error] 结算失败
 //
 // 说明：
-//   usage.Found 为 false（上游没返回 usage）时调用方不应触发结算，
-//   预占额度保持冻结，由回收任务在超时后归还。
-//   这比用估算值结算更诚实：账本宁可显示「冻结中」，也不显示编造的数字。
+//
+//	usage.Found 为 false（上游没返回 usage）时调用方不应触发结算，
+//	预占额度保持冻结，由回收任务在超时后归还。
+//	这比用估算值结算更诚实：账本宁可显示「冻结中」，也不显示编造的数字。
 func (g *quotaGuard) settle(
 	ctx context.Context,
 	rp *resolvedPolicy,
 	idemKey string,
 	usage quota.TokenUsage,
-) (quota.SettleResult, error) {
+) error {
 	actualCost := rp.weights.Cost(usage)
 	if rp.chain != nil {
 		if g.chainStore == nil {
 			// 与预占同规则：fail-close，不伪造结算。
 			g.log.Error("链路结算需要 ChainStore 支持", "idem_key", idemKey)
-			return quota.SettleResult{}, errors.New("quota: 存储不支持链路结算")
+			return errors.New("quota: 存储不支持链路结算")
 		}
-		result, err := g.chainStore.SettleChain(
+		_, err := g.chainStore.SettleChain(
 			ctx, rp.policy.Namespace, rp.chain, idemKey, actualCost, rp.ttl)
 		if err == nil {
-			g.metrics.AddQuotaSettled(g.upstream, actualCost)
+			g.metrics.AddQuotaSettled(quotaMetricUpstream, actualCost)
 		}
-		return result, err
+		return err
 	}
-	result, err := g.store.Settle(ctx, rp.scope(), idemKey, actualCost, rp.ttl)
+	_, err := g.store.Settle(ctx, rp.scope(), idemKey, actualCost, rp.ttl)
 	if err == nil {
-		g.metrics.AddQuotaSettled(g.upstream, actualCost)
+		g.metrics.AddQuotaSettled(quotaMetricUpstream, actualCost)
 	}
-	return result, err
+	return err
 }
 
 // release 释放预占（异常路径）。
@@ -375,8 +378,9 @@ func (g *quotaGuard) settle(
 //   - [error] 释放失败（已记录日志，不阻断主流程）
 //
 // 说明：
-//   释放失败不是致命错误。额度会被回收任务最终归还，
-//   最多是这段时间内额度被多冻结一会儿。
+//
+//	释放失败不是致命错误。额度会被回收任务最终归还，
+//	最多是这段时间内额度被多冻结一会儿。
 func (g *quotaGuard) release(ctx context.Context, rp *resolvedPolicy, idemKey string) error {
 	if rp.chain != nil {
 		if g.chainStore == nil {
@@ -411,13 +415,13 @@ func (g *quotaGuard) release(ctx context.Context, rp *resolvedPolicy, idemKey st
 // 参数说明：
 //   - w: [http.ResponseWriter] 响应写入器
 //   - requestID: [string] 请求 ID
-//   - available: [int64] 剩余额度
 //
 // 说明：
-//   状态码用 429，语义是「额度用尽」，与 OpenAI 的
-//   insufficient_quota 错误保持一致——
-//   业界（含 OpenAI）都用 429 表达配额不足，客户端 SDK 有统一处理逻辑。
-func (g *quotaGuard) writeQuotaExceeded(w http.ResponseWriter, requestID string, available int64) {
+//
+//	状态码用 429，语义是「额度用尽」，与 OpenAI 的
+//	insufficient_quota 错误保持一致——
+//	业界（含 OpenAI）都用 429 表达配额不足，客户端 SDK 有统一处理逻辑。
+func (g *quotaGuard) writeQuotaExceeded(w http.ResponseWriter, requestID string) {
 	w.Header().Set("Retry-After", "1")
 	writeOpenAIError(w, http.StatusTooManyRequests, errTypeRateLimit,
 		"insufficient_quota", "额度不足，请稍后重试或联系管理员提额", requestID)
@@ -432,8 +436,9 @@ func (g *quotaGuard) writeQuotaExceeded(w http.ResponseWriter, requestID string,
 //   - [string] 类别：chat / embedding / rerank / batch / other
 //
 // 说明：
-//   OpenAI 兼容接口的类别由路径决定，
-//   这比从请求体猜更可靠（embedding 请求体没有 chat 字段可依）。
+//
+//	OpenAI 兼容接口的类别由路径决定，
+//	这比从请求体猜更可靠（embedding 请求体没有 chat 字段可依）。
 func deriveClass(path string) string {
 	p := strings.ToLower(path)
 	switch {

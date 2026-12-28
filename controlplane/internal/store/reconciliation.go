@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/magicCzc/EATC/controlplane/internal/guardrails"
 	"github.com/jackc/pgx/v5"
+	"github.com/magicCzc/EATC/controlplane/internal/guardrails"
 )
 
 // 对账差异类型常量。
@@ -27,24 +27,6 @@ const (
 	DiffTypeTokenMismatch = "token_mismatch"
 	// DiffTypeAmountMismatch 表示金额差异：两侧都有该条记录，但金额不一致。
 	DiffTypeAmountMismatch = "amount_mismatch"
-)
-
-// 上游账单条目所在周期的对账口径常量。
-const (
-	// reconciliationAlignByRequest 是按请求号对齐的粒度。
-	//
-	// 说明：
-	//
-	//	上游账单条目携带 request_id 时用它做对齐键，
-	//	可以把差异精确定位到单次调用。
-	reconciliationAlignByRequest = "request"
-	// reconciliationAlignByModelDay 是按「模型 + 自然日」对齐的粒度。
-	//
-	// 说明：
-	//
-	//	上游账单只给到模型粒度（没有 request_id）时用它做对齐键，
-	//	差异定位到「模型 + 日期」这一级。
-	reconciliationAlignByModelDay = "model_day"
 )
 
 // ErrBillParse 表示上游账单文件解析失败。
@@ -330,7 +312,7 @@ func parseUpstreamBillCSV(
 
 	records, err := reader.ReadAll()
 	if err != nil {
-		return nil, 0, nil, fmt.Errorf("%w: CSV 读取失败: %v", ErrBillParse, err)
+		return nil, 0, nil, fmt.Errorf("%w: CSV 读取失败: %w", ErrBillParse, err)
 	}
 	if len(records) == 0 {
 		return nil, 0, nil, fmt.Errorf("%w: CSV 账单没有数据行", ErrBillParse)
@@ -381,7 +363,7 @@ func parseUpstreamBillJSON(
 		}
 		if werr := json.Unmarshal(content, &wrapped); werr != nil {
 			return nil, 0, nil, fmt.Errorf(
-				"%w: JSON 解析失败: %v", ErrBillParse, err)
+				"%w: JSON 解析失败: %w", ErrBillParse, werr)
 		}
 		raw = wrapped.Entries
 	}
@@ -1234,22 +1216,6 @@ func sortSnapshotsByModel(snapshots []ReconciliationSnapshot) {
 		}
 		snapshots[j+1] = current
 	}
-}
-
-// splitAlignKey 拆开对齐键。
-//
-// 参数说明：
-//   - key: [string] 对齐键，格式为「模型\x00标识」
-//
-// 返回说明：
-//   - [string] 模型标识
-//   - [string] 标识（请求号或日期）
-func splitAlignKey(key string) (string, string) {
-	parts := strings.SplitN(key, "\x00", 2)
-	if len(parts) != 2 {
-		return key, ""
-	}
-	return parts[0], parts[1]
 }
 
 // alignKeyOf 把内部对齐键转换成可读的落库形式。

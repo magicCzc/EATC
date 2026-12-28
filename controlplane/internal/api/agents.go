@@ -195,7 +195,7 @@ func (h *manageHandler) handleGetAgent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 越权校验：非平台管理员只能看自己租户的智能体。
-	if err := h.checkAgentTenant(r, p, agent.TenantID); err != nil {
+	if err := h.checkAgentTenant(p, agent.TenantID); err != nil {
 		writeAgentTenantError(w, err, requestID)
 		return
 	}
@@ -249,7 +249,7 @@ func (h *manageHandler) handleCreateAgent(w http.ResponseWriter, r *http.Request
 			requestID)
 		return
 	}
-	if err := h.ensureTenantWritable(r, p, tenantID); err != nil {
+	if err := h.ensureTenantWritable(p, tenantID); err != nil {
 		writeAgentTenantError(w, err, requestID)
 		return
 	}
@@ -331,7 +331,7 @@ func (h *manageHandler) handleUpdateAgent(w http.ResponseWriter, r *http.Request
 			"服务内部错误", requestID)
 		return
 	}
-	if err := h.checkAgentTenant(r, p, existing.TenantID); err != nil {
+	if err := h.checkAgentTenant(p, existing.TenantID); err != nil {
 		writeAgentTenantError(w, err, requestID)
 		return
 	}
@@ -396,7 +396,7 @@ func (h *manageHandler) handleDisableAgent(w http.ResponseWriter, r *http.Reques
 			"服务内部错误", requestID)
 		return
 	}
-	if err := h.checkAgentTenant(r, p, existing.TenantID); err != nil {
+	if err := h.checkAgentTenant(p, existing.TenantID); err != nil {
 		writeAgentTenantError(w, err, requestID)
 		return
 	}
@@ -456,7 +456,7 @@ func (h *manageHandler) handleListAgentAudit(w http.ResponseWriter, r *http.Requ
 			"服务内部错误", requestID)
 		return
 	}
-	if err := h.checkAgentTenant(r, p, existing.TenantID); err != nil {
+	if err := h.checkAgentTenant(p, existing.TenantID); err != nil {
 		writeAgentTenantError(w, err, requestID)
 		return
 	}
@@ -540,7 +540,7 @@ func (h *manageHandler) handleAgentAuditStats(w http.ResponseWriter, r *http.Req
 			"服务内部错误", requestID)
 		return
 	}
-	if err := h.checkAgentTenant(r, p, existing.TenantID); err != nil {
+	if err := h.checkAgentTenant(p, existing.TenantID); err != nil {
 		writeAgentTenantError(w, err, requestID)
 		return
 	}
@@ -594,7 +594,6 @@ func writeAgentTenantError(w http.ResponseWriter, err error, requestID string) {
 // checkAgentTenant 校验调用方是否有权访问该租户下的智能体。
 //
 // 参数说明：
-//   - r: [*http.Request] 请求
 //   - p: [*auth.Principal] 调用方主体
 //   - tenantID: [int64] 智能体所属租户
 //
@@ -606,7 +605,7 @@ func writeAgentTenantError(w http.ResponseWriter, err error, requestID string) {
 //	平台管理员可跨租户访问；
 //	租户主体只能访问本租户的智能体。
 func (h *manageHandler) checkAgentTenant(
-	r *http.Request, p *auth.Principal, tenantID int64) error {
+	p *auth.Principal, tenantID int64) error {
 	if p.IsPlatformAdmin() {
 		return nil
 	}
@@ -619,14 +618,13 @@ func (h *manageHandler) checkAgentTenant(
 // ensureTenantWritable 校验调用方是否有权向目标租户写入。
 //
 // 参数说明：
-//   - r: [*http.Request] 请求
 //   - p: [*auth.Principal] 调用方主体
 //   - tenantID: [int64] 目标租户 ID
 //
 // 返回说明：
 //   - [error] 越权时返回 errForbiddenTenant；有权时返回 nil
 func (h *manageHandler) ensureTenantWritable(
-	r *http.Request, p *auth.Principal, tenantID int64) error {
+	p *auth.Principal, tenantID int64) error {
 	if p.IsPlatformAdmin() {
 		return nil
 	}

@@ -221,11 +221,11 @@ WHERE id = $1 AND ($2 = 0 OR tenant_id = $2)
 FOR UPDATE`
 
 	var (
-		oldID       int64
-		oldTenant   int64
-		oldAppID    int64
-		oldName     string
-		oldStatus   string
+		oldID     int64
+		oldTenant int64
+		oldAppID  int64
+		oldName   string
+		oldStatus string
 	)
 	err = tx.QueryRow(ctx, lockQuery, credentialID, tenantID).Scan(
 		&oldID, &oldTenant, &oldAppID, &oldName, &oldStatus,

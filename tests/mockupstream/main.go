@@ -35,8 +35,9 @@ const (
 // 错误码场景模型名，用于验证上游错误码是否原样透传给客户端。
 //
 // 说明：
-//   PRD 2.4 节要求验证「上游错误码」。5xx 会被 LiteLLM 的 fallback
-//   机制吃掉（转成 200 或 500），因此 4xx 必须单独验证透传路径。
+//
+//	PRD 2.4 节要求验证「上游错误码」。5xx 会被 LiteLLM 的 fallback
+//	机制吃掉（转成 200 或 500），因此 4xx 必须单独验证透传路径。
 const (
 	// ModelErr400 上游返回 400 参数错误。
 	ModelErr400 = "mock-err400"
@@ -49,7 +50,8 @@ const (
 // slowDelay 是 slow 模型的人为延迟时长。
 //
 // 说明：
-//   必须大于 LiteLLM 侧为该模型配置的 timeout，才能触发超时路径。
+//
+//	必须大于 LiteLLM 侧为该模型配置的 timeout，才能触发超时路径。
 const slowDelay = 30 * time.Second
 
 // errorScenes 是模型名到上游错误码的映射。
@@ -58,7 +60,6 @@ var errorScenes = map[string]int{
 	ModelErr401: http.StatusUnauthorized,
 	ModelErr429: http.StatusTooManyRequests,
 }
-
 
 func main() {
 	listen := flag.String("listen", "127.0.0.1:4100", "监听地址")
@@ -127,11 +128,13 @@ func errorTypeName(code int) string {
 // - w: [http.ResponseWriter] 响应写入器
 // - r: [*http.Request] 请求
 func handleModels(w http.ResponseWriter, r *http.Request) {
-	models := []map[string]any{
-		{"id": ModelNormal, "object": "model", "owned_by": "mock"},
-		{"id": ModelFail, "object": "model", "owned_by": "mock"},
-		{"id": ModelSlow, "object": "model", "owned_by": "mock"},
-	}
+	// 预分配容量：固定模型 3 个 + 每个错误场景 1 个。
+	models := make([]map[string]any, 0, 3+len(errorScenes))
+	models = append(models,
+		map[string]any{"id": ModelNormal, "object": "model", "owned_by": "mock"},
+		map[string]any{"id": ModelFail, "object": "model", "owned_by": "mock"},
+		map[string]any{"id": ModelSlow, "object": "model", "owned_by": "mock"},
+	)
 	for name := range errorScenes {
 		models = append(models, map[string]any{
 			"id": name, "object": "model", "owned_by": "mock",
@@ -150,8 +153,8 @@ type chatRequest struct {
 		Role    string `json:"role"`
 		Content string `json:"content"`
 	} `json:"messages"`
-	Stream bool `json:"stream"`
-	Tools []map[string]any `json:"tools"`
+	Stream bool             `json:"stream"`
+	Tools  []map[string]any `json:"tools"`
 }
 
 // handleChatCompletions 处理聊天补全请求，兼容非流式与 SSE 流式。
@@ -213,7 +216,7 @@ func handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.Stream {
-		handleStream(w, req, upstreamRequestID)
+		handleStream(w, req)
 		return
 	}
 	handleNonStream(w, req, upstreamRequestID)
@@ -231,15 +234,15 @@ func handleNonStream(w http.ResponseWriter, req chatRequest, upstreamRequestID s
 	completionTokens := estimateTokensText(content)
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"id":      fmt.Sprintf("chatcmpl-mock-%d", time.Now().UnixNano()),
-		"object":  "chat.completion",
-		"created": time.Now().Unix(),
-		"model":   req.Model,
+		"id":                 fmt.Sprintf("chatcmpl-mock-%d", time.Now().UnixNano()),
+		"object":             "chat.completion",
+		"created":            time.Now().Unix(),
+		"model":              req.Model,
 		"system_fingerprint": "fp_mock",
 		"choices": []map[string]any{
 			{
-				"index": 0,
-				"message": map[string]any{"role": "assistant", "content": content},
+				"index":         0,
+				"message":       map[string]any{"role": "assistant", "content": content},
 				"finish_reason": "stop",
 			},
 		},
@@ -271,7 +274,7 @@ func handleFunctionCall(w http.ResponseWriter, req chatRequest, upstreamRequestI
 			{
 				"index": 0,
 				"message": map[string]any{
-					"role": "assistant",
+					"role":    "assistant",
 					"content": nil,
 					"tool_calls": []map[string]any{
 						{
@@ -304,8 +307,7 @@ func handleFunctionCall(w http.ResponseWriter, req chatRequest, upstreamRequestI
 // 参数说明：
 // - w: [http.ResponseWriter] 响应写入器
 // - req: [chatRequest] 请求体
-// - upstreamRequestID: [string] 上游请求 ID
-func handleStream(w http.ResponseWriter, req chatRequest, upstreamRequestID string) {
+func handleStream(w http.ResponseWriter, req chatRequest) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -330,8 +332,8 @@ func handleStream(w http.ResponseWriter, req chatRequest, upstreamRequestID stri
 			"model":   req.Model,
 			"choices": []map[string]any{
 				{
-					"index": 0,
-					"delta": map[string]any{"content": chunk},
+					"index":         0,
+					"delta":         map[string]any{"content": chunk},
 					"finish_reason": nil,
 				},
 			},
