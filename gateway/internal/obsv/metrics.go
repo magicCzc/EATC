@@ -74,6 +74,12 @@ type Metrics struct {
 	quotaReserved *prometheus.CounterVec
 	// quotaSettled 统计累计结算额度。
 	quotaSettled *prometheus.CounterVec
+	// cacheResult 统计响应缓存的查询结果。
+	//
+	// NOTE: result 标签取值 hit / miss / error。
+	// 这是「缓存层是否真的在省成本」的唯一证据——
+	// 没有它，缓存是否存在对运维是黑盒。
+	cacheResult *prometheus.CounterVec
 }
 
 // New 创建指标集合并注册所有指标。
@@ -205,6 +211,13 @@ func New() *Metrics {
 			},
 			[]string{"upstream"},
 		),
+		cacheResult: prometheus.NewCounterVec(
+			prometheus.CounterOpts{
+				Name: "eatc_gateway_cache_result_total",
+				Help: "响应缓存查询结果，result 标签取值 hit/miss/error",
+			},
+			[]string{"result"},
+		),
 	}
 
 	registry.MustRegister(
@@ -225,6 +238,7 @@ func New() *Metrics {
 		m.quotaError,
 		m.quotaReserved,
 		m.quotaSettled,
+		m.cacheResult,
 	)
 	m.gatewayUp.Set(1)
 	return m
@@ -362,6 +376,35 @@ func (m *Metrics) IncQuotaExceeded(upstream string) {
 // - upstream: [string] 上游名称
 func (m *Metrics) IncQuotaError(upstream string) {
 	m.quotaError.WithLabelValues(upstream).Inc()
+}
+
+// 缓存查询结果标签取值。
+const (
+	// CacheResultHit 表示命中缓存。
+	CacheResultHit = "hit"
+	// CacheResultMiss 表示未命中缓存（正常回源）。
+	CacheResultMiss = "miss"
+	// CacheResultError 表示缓存层故障（Redis 不可用等），已降级为回源。
+	CacheResultError = "error"
+)
+
+// IncCacheResult 记录一次响应缓存查询结果。
+//
+// 参数说明：
+// - result: [string] 取值 hit / miss / error
+//
+// 说明：
+//
+//	命中率用 PromQL 计算：
+//
+//	rate(eatc_gateway_cache_result_total{result="hit"}[5m])
+//	  / rate(eatc_gateway_cache_result_total{result=~"hit|miss"}[5m])
+//
+//	error 单独计数：缓存层故障会静默降级为回源，
+//	如果混进 miss 分母，命中率会被故障期拉低，
+//	看起来像「缓存效果差」，实际是「缓存挂了」。
+func (m *Metrics) IncCacheResult(result string) {
+	m.cacheResult.WithLabelValues(result).Inc()
 }
 
 // AddQuotaReserved 记录一次额度预占。

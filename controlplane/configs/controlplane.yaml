@@ -78,3 +78,18 @@ sso:
 reconcile:
   enabled: true
   scan_interval: 10m
+
+# 告警外部通知。
+#
+# 说明：
+#   - 告警始终写入 alerts 表（持久记录，不依赖外部系统）；
+#     本段只控制「是否额外推送到外部 Webhook」，
+#     用于把预算预警实时送达企业微信 / 钉钉 / 飞书等。
+#   - 开关打开但地址为空时不外发（缺省安全）。
+#   - 外发失败只记日志，不影响告警落库与评估流程继续运行。
+alert:
+  webhook_enabled: false
+  webhook_url: "${EATC_ALERT_WEBHOOK_URL:-}"
+  # 签名密钥：接收方用它校验消息来源，防止伪造告警。留空表示不签名。
+  webhook_secret: "${EATC_ALERT_WEBHOOK_SECRET:-}"
+  webhook_timeout: 10s

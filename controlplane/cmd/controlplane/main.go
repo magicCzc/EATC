@@ -229,8 +229,23 @@ func runServe(cfg *config.Config, log *slog.Logger) error {
 
 	srv := api.NewServer(db, log, metrics, tm)
 
+	// 告警外部通知器（可选）。
+	//
+	// 说明：
+	//   - 告警始终落 alerts 表，外发只是额外渠道；
+	//   - 开关打开但地址为空时不创建通知器（缺省安全）；
+	//   - 外发失败只记日志，不影响评估流程。
+	var alertNotifier alerter.Notifier
+	if cfg.Alert.WebhookEnabled && cfg.Alert.WebhookURL != "" {
+		alertNotifier = alerter.NewWebhookNotifier(
+			cfg.Alert.WebhookURL, cfg.Alert.WebhookSecret, cfg.Alert.WebhookTimeout)
+		log.Info("告警外发已启用", "webhook_url", cfg.Alert.WebhookURL)
+	} else if cfg.Alert.WebhookEnabled {
+		log.Warn("告警外发已开启但未配置 webhook_url，本次不外发")
+	}
+
 	// 启动预算阈值评估后台任务：周期比对用量与告警规则，超阈值写告警事件。
-	stopAlertEvaluator := alerter.StartAlertEvaluator(db, log)
+	stopAlertEvaluator := alerter.StartAlertEvaluator(db, log, alertNotifier)
 	defer stopAlertEvaluator()
 
 	// 启动对账定时调度后台任务（P4-6）：

@@ -55,6 +55,14 @@ circuit_breaker:
   enabled: true
   failure_threshold: 5
   cooldown: 30s
+  # 半开状态下最多同时放行的探测请求数。
+  #
+  # 说明：
+  #   冷却结束只说明「可以试着打一下」，不代表上游已经恢复。
+  #   半开期只放行这么多个探测请求，其余继续拒绝——
+  #   否则等于用全量流量去打一个可能还没恢复的上游，
+  #   大概率再次打挂并重新熔断，形成反复抖动。
+  half_open_max_probes: 1
 
 metrics:
   enabled: true

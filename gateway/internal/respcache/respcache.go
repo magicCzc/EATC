@@ -11,8 +11,9 @@
 //     语义相同但字面不同的请求不会命中——宁可少命中，不可答错题。
 //  2. 租户隔离：键前缀带租户命名空间（hash tag），A 租户的答案
 //     绝不会返回给 B 租户——模型输出可能包含租户私有上下文。
-//  3. 绝不缓存流式与非确定性请求：stream=true 的响应无法整体回放，
-//     temperature>0 的响应每次不同，缓存它们等于伪造模型调用。
+//  3. 绝不缓存流式与非确定性请求：stream=true 的响应无法整体回放；
+//     temperature 只有显式声明为 0 才是确定性的——
+//     缺省值是 1.0 而非 0，缺省请求被缓存住等于伪造模型调用。
 //  4. 缓存层故障 = 直接回源：Redis 不可用只影响成本优化，
 //     不影响业务正确性，因此所有 Redis 错误都静默降级为 MISS。
 //
@@ -159,8 +160,20 @@ func CacheableRequest(method, path string, body []byte) bool {
 	if payload.N > 1 {
 		return false
 	}
-	// temperature > 0：非确定性输出，缓存等于伪造。
-	if payload.Temperature != nil && *payload.Temperature > 0 {
+	// temperature 判定：只有「显式声明为 0」才可缓存。
+	//
+	// IMPORTANT: 缺省不等于 0。
+	// OpenAI 兼容接口的 temperature 缺省值是 1.0，不是 0——
+	// 不传 temperature 就是「每次输出都可能不同」。
+	// 旧实现把缺省当确定性处理，等于把随机输出缓存住并原样重放，
+	// 业务方第二次问同样的问题拿到一模一样的答案，
+	// 而上游模型本该给出一个不同的回答——这就是伪造模型调用。
+	//
+	// 判定口径（与 OpenAI 兼容接口的缺省语义对齐）：
+	//   - 未声明（nil）→ 按缺省 1.0 处理 → 非确定性 → 不可缓存
+	//   - 声明且 != 0  → 非确定性（含负数与超 1 的非法值）→ 不可缓存
+	//   - 声明且 == 0  → 贪心解码，确定性 → 可缓存
+	if payload.Temperature == nil || *payload.Temperature != 0 {
 		return false
 	}
 	return true

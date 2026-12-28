@@ -11,7 +11,9 @@ import (
 //   - 非 POST / 非推理端点 → 不可缓存
 //   - stream=true / 缺省 stream=false → true 不可缓存 / false 可缓存
 //   - n>1 → 不可缓存
+//   - temperature 缺省 → 不可缓存（缺省值是 1.0，非确定性）
 //   - temperature>0 → 不可缓存
+//   - temperature==0 → 可缓存
 //   - 解析失败 → 不可缓存
 func TestCacheableRequest(t *testing.T) {
 	tests := []struct {
@@ -21,10 +23,10 @@ func TestCacheableRequest(t *testing.T) {
 		body   string
 		want   bool
 	}{
-		{"标准非流式POST", "POST", "/v1/chat/completions",
-			`{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}`, true},
-		{"显式stream_false", "POST", "/v1/chat/completions",
-			`{"model":"gpt-4o","messages":[],"stream":false}`, true},
+		{"temperature缺省不可缓存", "POST", "/v1/chat/completions",
+			`{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}`, false},
+		{"显式stream_false且temperature零可缓存", "POST", "/v1/chat/completions",
+			`{"model":"gpt-4o","messages":[],"stream":false,"temperature":0}`, true},
 		{"流式请求不可缓存", "POST", "/v1/chat/completions",
 			`{"model":"gpt-4o","messages":[],"stream":true}`, false},
 		{"GET方法不可缓存", "GET", "/v1/chat/completions", ``, false},
@@ -36,6 +38,8 @@ func TestCacheableRequest(t *testing.T) {
 			`{"model":"gpt-4o","messages":[],"temperature":0.7}`, false},
 		{"temperature零可缓存", "POST", "/v1/chat/completions",
 			`{"model":"gpt-4o","messages":[],"temperature":0}`, true},
+		{"temperature负数不可缓存", "POST", "/v1/chat/completions",
+			`{"model":"gpt-4o","messages":[],"temperature":-1}`, false},
 		{"非法JSON不可缓存", "POST", "/v1/chat/completions",
 			`{not-json`, false},
 	}

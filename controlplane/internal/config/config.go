@@ -29,6 +29,8 @@ type Config struct {
 	SSO SSOConfig `yaml:"sso"`
 	// Reconcile 是对账定时调度配置（P4-6）。
 	Reconcile ReconcileConfig `yaml:"reconcile"`
+	// Alert 是告警通知配置。
+	Alert AlertConfig `yaml:"alert"`
 
 	// configDir 是配置文件所在目录（绝对路径），
 	// 用于把配置里的相对路径解析成与进程 cwd 无关的绝对路径。
@@ -153,6 +155,30 @@ type ReconcileConfig struct {
 	ScanInterval time.Duration `yaml:"scan_interval"`
 }
 
+// AlertConfig 是告警外部通知配置。
+//
+// 说明：
+//
+//	告警始终写入 alerts 表（这是持久记录，不依赖外部系统）。
+//	本段配置控制「是否额外推送到外部 Webhook」——
+//	用于把预算预警实时送达企业微信 / 钉钉 / 飞书等。
+type AlertConfig struct {
+	// WebhookEnabled 是外发开关。
+	//
+	// 说明：缺省关闭——未配置接收地址时不应尝试外发。
+	WebhookEnabled bool `yaml:"webhook_enabled"`
+	// WebhookURL 是接收地址。
+	//
+	// 说明：为空时即使开关打开也不外发（缺省安全）。
+	WebhookURL string `yaml:"webhook_url"`
+	// WebhookSecret 是签名密钥，空表示不签名。
+	//
+	// 说明：用于接收方校验消息来源，防止伪造告警。
+	WebhookSecret string `yaml:"webhook_secret"`
+	// WebhookTimeout 是单次外发超时，缺省 10 秒。
+	WebhookTimeout time.Duration `yaml:"webhook_timeout"`
+}
+
 // Default 返回内置默认配置。
 //
 // 默认值面向本机开发：控制面监听 8081，连本机 PostgreSQL 的 eatc 库。
@@ -189,6 +215,12 @@ func Default() *Config {
 		Reconcile: ReconcileConfig{
 			Enabled:      false,
 			ScanInterval: 10 * time.Minute,
+		},
+		// 缺省不开告警外发：需显式开启并配置接收地址。
+		Alert: AlertConfig{
+			WebhookEnabled: false,
+			WebhookURL:     "",
+			WebhookTimeout: 10 * time.Second,
 		},
 	}
 }
@@ -233,6 +265,8 @@ func Load(path string) (*Config, error) {
 		&cfg.Auth.SecretKey,
 		&cfg.Ingest.ServiceToken,
 		&cfg.SSO.ClientSecret,
+		&cfg.Alert.WebhookURL,
+		&cfg.Alert.WebhookSecret,
 	} {
 		*field = expandEnv(*field)
 	}

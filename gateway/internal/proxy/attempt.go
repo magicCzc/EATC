@@ -38,6 +38,13 @@ type attemptOutcome struct {
 	firstWriteAt time.Time
 	// failed 表示本次尝试是否失败（可降级重试）。
 	failed bool
+	// skipped 表示本次因熔断被跳过，没有真正访问过上游。
+	//
+	// 说明：
+	//
+	//	用于区分「上游返回了错误」与「压根没打上游」，
+	//	前者计入熔断器失败计数，后者不计入。
+	skipped bool
 	// breaker 是本次尝试对应上游的熔断器。
 	breaker *breaker
 	// uw 是本次尝试的响应写入器，缓存回填与遥测要用它的内容。
@@ -71,7 +78,12 @@ func (h *Handler) attemptForward(
 ) attemptOutcome {
 	// 本次尝试的上游熔断器（按上游名隔离）。
 	brk := h.breakers.get(cand.Name, h.cfg.CircuitBreaker)
-	if brk.isOpen() {
+	// tryAcquire 占用半开探测名额。
+	//
+	// IMPORTANT: 不能用 isOpen 代替——isOpen 只做状态判断，
+	// 真正发请求前必须由 tryAcquire 占用探测名额，
+	// 否则半开期会同时放行一批请求压向还没恢复的上游。
+	if !brk.tryAcquire() {
 		// 上游已熔断：直接判定失败，让调用方降级到下一个候选。
 		h.log.Warn("上游处于熔断状态，跳过",
 			"upstream", cand.Name, "request_id", ids.RequestID)
@@ -79,7 +91,11 @@ func (h *Handler) attemptForward(
 			status:       http.StatusServiceUnavailable,
 			upstreamName: cand.Name,
 			failed:       true,
-			breaker:      brk,
+			// skipped 标记本次没有真正访问过上游。
+			// IMPORTANT: 上游压根没被请求过，不能算成它的失败——
+			// 否则熔断器会把自己按得越来越死。
+			skipped: true,
+			breaker: brk,
 		}
 	}
 

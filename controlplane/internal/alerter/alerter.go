@@ -29,13 +29,14 @@ const alertEvalInterval = 5 * time.Minute
 // 参数说明：
 //   - db: [*store.DB] 数据库句柄
 //   - log: [*slog.Logger] 日志器
+//   - notifier: [Notifier] 外部通知器，为 nil 时只落库不外发
 //
 // 返回说明：
 //   - [func()] 停止函数，调用后终止评估循环（进程退出时同步等待收尾）
 //
 // 使用示例：
 //
-//	>>> stop := alerter.StartAlertEvaluator(db, log)
+//	>>> stop := alerter.StartAlertEvaluator(db, log, nil)
 //	>>> defer stop()
 //
 // 说明：
@@ -46,7 +47,7 @@ const alertEvalInterval = 5 * time.Minute
 //	评估口径见 store.LoadBudgetEvalRows 的注释：
 //	控制面按「当日累计加权 Token / 预算合并限额」做提前量预警，
 //	硬拒绝仍由数据面 Redis 桶（约 20 分钟滚动窗口、per-class）执行。
-func StartAlertEvaluator(db *store.DB, log *slog.Logger) func() {
+func StartAlertEvaluator(db *store.DB, log *slog.Logger, notifier Notifier) func() {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 
@@ -56,13 +57,13 @@ func StartAlertEvaluator(db *store.DB, log *slog.Logger) func() {
 		defer ticker.Stop()
 
 		// 启动即先跑一轮，避免最长等 5 分钟才产生第一批告警。
-		evaluateBudgetAlerts(ctx, db, log)
+		evaluateBudgetAlerts(ctx, db, log, notifier)
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				evaluateBudgetAlerts(ctx, db, log)
+				evaluateBudgetAlerts(ctx, db, log, notifier)
 			}
 		}
 	}()
@@ -79,18 +80,20 @@ func StartAlertEvaluator(db *store.DB, log *slog.Logger) func() {
 //   - ctx: [context.Context] 上下文（取消时中断本轮评估）
 //   - db: [*store.DB] 数据库句柄
 //   - log: [*slog.Logger] 日志器
+//   - notifier: [Notifier] 外部通知器，为 nil 时只落库不外发
 //
 // 处理流程：
 //
 //  1. 加载全部启用的 budget_usage 规则（含预算合并限额与计价权重）；
 //  2. 逐规则查询主体当日原始 Token 用量；
-//  3. 加权用量 / 限额 >= 阈值% 时写入告警事件（同规则同日去重）。
+//  3. 加权用量 / 限额 >= 阈值% 时写入告警事件（同规则同日去重），
+//     新写入的事件再推送到外部 Webhook。
 //
 // 异常情况：
 //
 //	单条规则失败只记 Warn 并继续下一条，
 //	一条坏数据不应让整轮评估停摆。
-func evaluateBudgetAlerts(ctx context.Context, db *store.DB, log *slog.Logger) {
+func evaluateBudgetAlerts(ctx context.Context, db *store.DB, log *slog.Logger, notifier Notifier) {
 	rows, err := db.LoadBudgetEvalRows(ctx)
 	if err != nil {
 		log.Warn("预算预警评估失败：加载规则出错", "error", err)
@@ -159,6 +162,34 @@ func evaluateBudgetAlerts(ctx context.Context, db *store.DB, log *slog.Logger) {
 				"tenant_id", r.TenantID,
 				"subject", fmt.Sprintf("%s/%d", r.SubjectType, r.SubjectID),
 				"usage_pct", detail["usage_pct"])
+
+			// 推送外部通知。
+			//
+			// IMPORTANT: 只在「新写入」时推送——
+			// 同规则同日去重，若去重命中仍推送，
+			// 收告警的群会在一整天里收到几十条重复消息。
+			//
+			// 外发失败只记 Warn：告警已经在库里，
+			// 通知渠道故障不应影响评估流程继续运行。
+			if notifier != nil {
+				// usagePct 从 detail 取值并做类型断言保护：
+				// detail 是 map[string]any，断言失败不应让整轮评估崩掉。
+				usagePct, _ := detail["usage_pct"].(int)
+				payload := WebhookPayload{
+					Title: fmt.Sprintf("预算用量达到 %d%%", r.ThresholdPct),
+					Content: fmt.Sprintf("租户 %d 的 %s/%d 用量已达限额的 %d%%",
+						r.TenantID, r.SubjectType, r.SubjectID, usagePct),
+					Severity:  r.Severity,
+					TenantID:  r.TenantID,
+					RuleID:    r.RuleID,
+					Subject:   fmt.Sprintf("%s/%d", r.SubjectType, r.SubjectID),
+					UsagePct:  usagePct,
+					Timestamp: time.Now().Format(time.RFC3339),
+				}
+				if err := notifier.Notify(ctx, payload); err != nil {
+					log.Warn("告警外发失败", "rule_id", r.RuleID, "error", err)
+				}
+			}
 		}
 	}
 	if fired > 0 {

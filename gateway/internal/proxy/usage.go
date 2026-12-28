@@ -472,6 +472,12 @@ type requestScope struct {
 	//   Director 处理的是 ReverseProxy 克隆出来的请求，
 	//   它拿到的 URL 可能已被改写，重新匹配会命中错误的路由。
 	stripPrefix string
+	// isStream 是本次请求是否声明了流式响应。
+	//
+	// 说明：TTFT（首 token 延迟）只对流式响应有意义。
+	// 非流式响应一次性返回，首字节延迟 ≈ 完整响应延迟，
+	// 把它记进 TTFT 直方图会让指标完全失真。
+	isStream bool
 }
 
 // 默认输出 Token 预估值。
@@ -521,4 +527,35 @@ func captureRequestMeta(r *http.Request) {
 	scope.model = extractModelName(raw)
 	scope.bodyBytes = len(raw)
 	scope.maxTokens = extractMaxTokens(raw)
+	scope.isStream = extractStreamFlag(raw)
+}
+
+// extractStreamFlag 从请求体解析是否流式响应。
+//
+// 参数说明：
+// - raw: [[]byte] 请求体字节
+//
+// 返回说明：
+// - [bool] 是否声明了 stream=true
+//
+// 说明：
+//
+//	TTFT（首 token 延迟）只对流式响应有意义：
+//	非流式响应是一次性返回的，首字节延迟 ≈ 完整响应延迟，
+//	混进 TTFT 直方图会让指标完全失真。
+//
+//	判定口径：
+//	  - 显式 stream=true → 流式
+//	  - 显式 stream=false → 非流式
+//	  - 未声明 → 非流式（OpenAI 兼容接口的缺省就是非流式）
+//
+//	解析失败按非流式处理：宁可少记 TTFT，不可记错。
+func extractStreamFlag(raw []byte) bool {
+	var payload struct {
+		Stream *bool `json:"stream"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return false
+	}
+	return payload.Stream != nil && *payload.Stream
 }

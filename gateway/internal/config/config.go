@@ -149,6 +149,15 @@ type CircuitBreakerConfig struct {
 	FailureThreshold int `yaml:"failure_threshold"`
 	// Cooldown 是熔断打开后的冷却时间，冷却结束进入半开状态试探。
 	Cooldown time.Duration `yaml:"cooldown"`
+	// HalfOpenMaxProbes 是半开状态下最多同时放行的探测请求数。
+	//
+	// 说明：
+	//
+	//	冷却结束并不代表上游已经恢复，只是「可以试着打一下」。
+	//	半开期只放行这么多个探测请求，其余请求继续拒绝，
+	//	避免用一个还没恢复的上游去承接全量流量——那会把刚要恢复的上游再打死。
+	//	0 表示用默认 1 个（最保守，只放一个探测）。
+	HalfOpenMaxProbes int `yaml:"half_open_max_probes"`
 }
 
 // MetricsConfig 是指标暴露配置。
@@ -420,9 +429,10 @@ func Default() *Config {
 			Burst:      2,
 		},
 		CircuitBreaker: CircuitBreakerConfig{
-			Enabled:          true,
-			FailureThreshold: 5,
-			Cooldown:         30 * time.Second,
+			Enabled:           true,
+			FailureThreshold:  5,
+			Cooldown:          30 * time.Second,
+			HalfOpenMaxProbes: 1,
 		},
 		Metrics: MetricsConfig{
 			Enabled: true,

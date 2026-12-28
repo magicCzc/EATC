@@ -577,9 +577,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			cacheNamespace(ids.Consumer), scope.model, safeRequestBody(r))
 		if entry, err := h.respcache.Get(r.Context(), cacheKey); err != nil {
 			// Redis 故障：当 MISS 处理，记一条调试日志即可。
+			// 指标上单独记 error，不混进 miss——
+			// 否则命中率会被故障期拉低，看起来像「缓存效果差」。
 			h.log.Debug("响应缓存查询失败，回源", "request_id", requestID, "error", err)
+			h.metrics.IncCacheResult(obsv.CacheResultError)
 		} else if entry != nil {
 			cacheEntry = entry
+			h.metrics.IncCacheResult(obsv.CacheResultHit)
+		} else {
+			h.metrics.IncCacheResult(obsv.CacheResultMiss)
 		}
 	}
 	if cacheEntry != nil {
@@ -679,11 +685,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 统计候选链里已熔断的上游数量。
+	//
+	// IMPORTANT: 这里只用 isOpen 做状态判断，不占用半开探测名额——
+	// 真正的名额由 attemptForward 的 tryAcquire 占用。
+	// 若在此处就消耗名额，刚进入半开的上游一个探测请求都发不出去，
+	// 熔断器永远等不到探测结果，也就永远回不到 closed。
 	openCount := 0
 	for _, cand := range routeCandidates {
 		if h.breakers.get(cand.Name, h.cfg.CircuitBreaker).isOpen() {
 			openCount++
-			h.metrics.IncCircuitOpen(cand.Name)
 		}
 	}
 	if openCount == len(routeCandidates) {
@@ -820,7 +830,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	status := outcome.status
 	finalUpstream := outcome.upstreamName
 	h.metrics.Observe(finalUpstream, r.URL.Path, status, latency)
-	outcome.breaker.record(isFailureStatus(status))
+	// IMPORTANT: 因熔断被跳过的尝试不计入熔断器失败计数。
+	// 上游压根没被访问过，把它算成失败会让熔断器自己把自己按死，
+	// 且在持续流量下冷却期被不断刷新，熔断永远打不开。
+	if !outcome.skipped {
+		// 熔断次数只在状态真正跃迁到 open 时计一次，
+		// 不在候选链统计循环里计——那是请求数不是熔断次数。
+		if outcome.breaker.record(isFailureStatus(status)) {
+			h.metrics.IncCircuitOpen(finalUpstream)
+		}
+	}
 
 	// 8. 记录 Token 用量与首 token 延迟。
 	// IMPORTANT: 只用上游返回的真实 usage，绝不用估算值填充。
@@ -837,7 +856,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 首 token 延迟只在真正写出过字节时才有意义。
-	if !outcome.firstWriteAt.IsZero() {
+	//
+	// IMPORTANT: 只统计流式请求。
+	// 非流式响应是一次性返回的，首字节延迟 ≈ 完整响应延迟，
+	// 混进 TTFT 直方图会让指标完全失真——
+	// 看板上「首 token 很快」实际上只是「响应本来就小」。
+	if scope.isStream && !outcome.firstWriteAt.IsZero() {
 		h.metrics.ObserveFirstToken(finalUpstream, r.URL.Path,
 			outcome.firstWriteAt.Sub(start))
 	}
@@ -1005,7 +1029,11 @@ func (h *Handler) emitCompleted(
 
 	// 首字延迟：只在真正写出过字节时才有意义。
 	// base.OccurredAt 是请求开始时刻，正好是 TTFT 的基准。
-	if !uw.firstWriteAt.IsZero() {
+	//
+	// IMPORTANT: 只统计流式请求。
+	// 非流式响应一次性返回，首字节延迟 ≈ 完整响应延迟，
+	// 记进 TTFT 字段会让遥测里的 TTFT 完全失真。
+	if scope.isStream && !uw.firstWriteAt.IsZero() {
 		base.TTFTMs = int(uw.firstWriteAt.Sub(base.OccurredAt).Milliseconds())
 	}
 
