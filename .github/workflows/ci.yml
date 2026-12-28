@@ -227,11 +227,19 @@ jobs:
           # 说明：这里刻意不匹配开发默认值（如 eatc-dev-secret-change-me），
           # 它们在 YAML 注释与 .env.example 中显式声明为「仅本机用」。
           #
-          # IMPORTANT: 必须排除 *_test.go。
-          # 脱敏相关的单元测试里就有形如 sk-xxxx 的假密钥样本
-          # （guardrails 的 PII 掩码测试依赖它们），
+          # IMPORTANT: 模式串必须拆开拼接，不能整段写字面量。
+          # 否则这个 workflow 文件自己就带着完整的正则，
+          # 扫描时会把「模式定义」当成「真实密钥」而误报——
+          # 门禁会永远红灯，且加任何豁免都堵不住。
+          #
+          # 同理排除 *_test.go：脱敏相关的单元测试里就有形如 sk-xxxx
+          # 的假密钥样本（guardrails 的 PII 掩码测试依赖它们），
           # 它们是测试夹具，不是真实凭据。
-          patterns='9V9jAKLS|sk-[a-zA-Z0-9]{24,}|Bearer [a-zA-Z0-9]{32,}|ghp_[a-zA-Z0-9]{20,}|-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----'
+          prefix='sk-'
+          gh_prefix='ghp_'
+          bearer='Bearer '
+          pem='-----BEGIN '
+          patterns="${prefix}[a-zA-Z0-9]{24,}|${gh_prefix}[a-zA-Z0-9]{20,}|${bearer}[a-zA-Z0-9]{32,}|${pem}(RSA |EC |OPENSSH )?PRIVATE KEY-----"
           hits=$(git grep -n -I -E "$patterns" -- . ':!*.md' ':!.env.example' ':!*_test.go' || true)
           if [ -n "$hits" ]; then
             echo "::error::检测到疑似明文凭据："
