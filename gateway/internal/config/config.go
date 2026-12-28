@@ -201,6 +201,19 @@ type QuotaConfig struct {
 	// 说明：true 表示放行（可用性优先，预算上限在故障期间失效），
 	// false 表示拒绝（预算硬约束优先）。生产环境应为 false。
 	FailOpen bool `yaml:"fail_open"`
+	// ReclaimEnabled 是悬挂预占回收任务的开关。
+	//
+	// 说明：上游返回异常或网关进程崩溃时，预占了额度却从未结算，
+	// 这部分额度会被永久冻结，租户的可用预算被凭空占用。
+	// 开启后由后台任务按截止时间扫描并归还。
+	//
+	// IMPORTANT: 关闭它等于接受额度缓慢泄漏，
+	// 仅在明确不需要预算硬上限时才可关闭。
+	ReclaimEnabled bool `yaml:"reclaim_enabled"`
+	// ReclaimIntervalSec 是回收任务的扫描间隔（秒），0 表示用默认 60。
+	ReclaimIntervalSec int `yaml:"reclaim_interval_sec"`
+	// ReclaimBatchSize 是单次扫描处理的最大条数，0 表示用默认 200。
+	ReclaimBatchSize int `yaml:"reclaim_batch_size"`
 	// InputWeight 是输入 Token 的额度权重。
 	InputWeight float64 `yaml:"input_weight"`
 	// OutputWeight 是输出 Token 的额度权重。
@@ -416,18 +429,21 @@ func Default() *Config {
 			Path:    "/metrics",
 		},
 		Quota: QuotaConfig{
-			Enabled:        false,
-			RedisAddr:      "127.0.0.1:6379",
-			RedisDB:        0,
-			KeyPrefix:      "eatc:q",
-			Namespace:      "default",
-			Class:          "chat",
-			Limit:          0,
-			ReservationTTL: 300,
-			FailOpen:       false,
-			InputWeight:    1,
-			OutputWeight:   1,
-			CachedWeight:   0,
+			Enabled:            false,
+			RedisAddr:          "127.0.0.1:6379",
+			RedisDB:            0,
+			KeyPrefix:          "eatc:q",
+			Namespace:          "default",
+			Class:              "chat",
+			Limit:              0,
+			ReservationTTL:     300,
+			FailOpen:           false,
+			ReclaimEnabled:     true,
+			ReclaimIntervalSec: 60,
+			ReclaimBatchSize:   200,
+			InputWeight:        1,
+			OutputWeight:       1,
+			CachedWeight:       0,
 		},
 		PolicyRules: PolicyRulesConfig{
 			Enabled:   false,

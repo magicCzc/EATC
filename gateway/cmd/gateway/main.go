@@ -37,6 +37,14 @@ func main() {
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
+	// rootCtx 是后台协程的根上下文，收到终止信号时取消。
+	//
+	// 说明：额度回收任务依赖它退出——
+	// 否则进程在收到 SIGTERM 后会等它跑完当前轮次，
+	// 拖长优雅关闭时间。
+	rootCtx, stopRoot := context.WithCancel(context.Background())
+	defer stopRoot()
+
 	cfg, err := config.Load(configPath)
 	if err != nil {
 		logger.Error("加载配置失败", "error", err)
@@ -111,6 +119,39 @@ func main() {
 				tenantRegistry = reg
 				logger.Info("多租户额度规则已加载", "file", tenantsPath)
 			}
+		}
+
+		// 悬挂预占回收任务。
+		//
+		// 说明：
+		//   请求路径只负责「预占 → 结算」，
+		//   进程崩溃或上游未返回 usage 时预占会悬空。
+		//   没有独立于请求生命周期的回收任务，
+		//   额度只增不减，租户的可用预算会被凭空冻结。
+		//
+		// IMPORTANT: 必须放在注册表装配之后。
+		// 多租户模式下命名空间取自注册表当前快照（随规则热更新变化），
+		// 单租户静态模式下取网关主配置的命名空间。
+		// 提前启动会拿到尚未赋值的 tenantRegistry，扫不到任何租户。
+		if cfg.Quota.ReclaimEnabled {
+			namespacesFn := func() []string {
+				if tenantRegistry != nil {
+					return tenantRegistry.Namespaces()
+				}
+				return []string{cfg.Quota.Namespace}
+			}
+			reclaimer := quota.NewReclaimer(quota.ReclaimerOptions{
+				Store:      quotaStore,
+				Log:        logger,
+				Namespaces: namespacesFn,
+				Interval:   time.Duration(cfg.Quota.ReclaimIntervalSec) * time.Second,
+				BatchSize:  int64(cfg.Quota.ReclaimBatchSize),
+				TTL:        cfg.Quota.ReservationTTL,
+			})
+			go reclaimer.Run(rootCtx)
+			logger.Info("悬挂预占回收任务已启动",
+				"interval_seconds", cfg.Quota.ReclaimIntervalSec,
+				"batch_size", cfg.Quota.ReclaimBatchSize)
 		}
 	}
 
@@ -353,6 +394,8 @@ func main() {
 	<-quit
 
 	logger.Info("收到退出信号，开始优雅关闭")
+	// 取消后台协程（额度回收任务），避免它们拖长关闭时间。
+	stopRoot()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {

@@ -86,6 +86,16 @@ quota:
   reservation_ttl: 300
   # Redis 不可用时拒绝请求（预算硬约束优先于可用性）。
   fail_open: false
+  # 悬挂预占回收任务：按预占截止时间扫描，把「预占了却从未结算」的额度归还。
+  #
+  # 说明：
+  #   上游未返回 usage、网关进程崩溃、结算请求失败——这些路径下预占会悬空，
+  #   桶里的 used 只增不减，租户可用预算被凭空冻结。
+  #   关闭它等于接受额度缓慢泄漏，仅在明确不需要预算硬上限时才可关闭。
+  reclaim_enabled: true
+  # 扫描间隔（秒）与单次处理条数上限。
+  reclaim_interval_sec: 60
+  reclaim_batch_size: 200
   # 加权系数：输入输出各计 1，缓存命中不计费。
   input_weight: 1
   output_weight: 1

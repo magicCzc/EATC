@@ -29,6 +29,11 @@ type Metrics struct {
 	firstTokenLatency *prometheus.HistogramVec
 	// rateLimited 统计被限流拒绝的请求数。
 	rateLimited *prometheus.CounterVec
+	// maxTokensClamped 统计被按策略裁剪输出 Token 上限的请求数。
+	//
+	// NOTE: 这是「输出预算上限生效」的可观测证据——
+	// 数值持续大于 0 说明该策略正在真实起作用。
+	maxTokensClamped *prometheus.CounterVec
 	// authRejected 统计被入口鉴权拒绝的请求数。
 	//
 	// NOTE: reason 标签区分拒绝原因（缺凭证/凭证无效/目录不可用），
@@ -107,6 +112,13 @@ func New() *Metrics {
 			prometheus.CounterOpts{
 				Name: "eatc_gateway_rate_limited_total",
 				Help: "被限流拒绝的请求数",
+			},
+			[]string{"upstream"},
+		),
+		maxTokensClamped: prometheus.NewCounterVec(
+			prometheus.CounterOpts{
+				Name: "eatc_gateway_max_tokens_clamped_total",
+				Help: "被按策略裁剪单请求输出 Token 上限的请求数",
 			},
 			[]string{"upstream"},
 		),
@@ -200,6 +212,7 @@ func New() *Metrics {
 		m.requestDuration,
 		m.firstTokenLatency,
 		m.rateLimited,
+		m.maxTokensClamped,
 		m.authRejected,
 		m.injectionDetected,
 		m.agentBlocked,
@@ -288,6 +301,14 @@ func (m *Metrics) DecInFlight(upstream string) {
 // - upstream: [string] 上游名称
 func (m *Metrics) IncRateLimited(upstream string) {
 	m.rateLimited.WithLabelValues(upstream).Inc()
+}
+
+// IncMaxTokensClamped 记录一次按策略裁剪单请求输出 Token 上限。
+//
+// 参数说明：
+// - upstream: [string] 上游名称
+func (m *Metrics) IncMaxTokensClamped(upstream string) {
+	m.maxTokensClamped.WithLabelValues(upstream).Inc()
 }
 
 // IncAuthRejected 记录一次入口鉴权拒绝。

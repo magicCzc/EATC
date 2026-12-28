@@ -151,6 +151,19 @@ func (s *fakeQuotaStore) Reclaim(
 	return 0, 0, nil
 }
 
+// ReclaimNamespace 实现 quota.Store。
+//
+// 说明：网关侧的后台回收任务调用它做命名空间级跨桶回收，
+// 这里只记录调用，不做真实 Redis 操作。
+func (s *fakeQuotaStore) ReclaimNamespace(
+	ctx context.Context,
+	namespace string,
+	limit int64,
+	ttl int64,
+) (int64, int64, error) {
+	return 0, 0, nil
+}
+
 // Used 实现 quota.Store。
 func (s *fakeQuotaStore) Used(ctx context.Context, scope quota.Scope) (int64, error) {
 	return 0, nil

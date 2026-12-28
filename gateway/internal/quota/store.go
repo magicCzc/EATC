@@ -22,7 +22,28 @@ type Store interface {
 	// Release 异常路径全额释放预占。
 	Release(ctx context.Context, scope Scope, idemKey string, ttl int64) error
 	// Reclaim 回收已过期但未结算的预占。
+	//
+	// 说明：单桶语义，只能回收指定作用域的桶。
+	// 命名空间级回收请用 ReclaimNamespace。
 	Reclaim(ctx context.Context, scope Scope, limit int64, ttl int64) (int64, int64, error)
+	// ReclaimNamespace 回收指定命名空间下全部桶的过期预占。
+	//
+	// 说明：回收任务用它做全量扫描。
+	// 相比逐桶调用 Reclaim，它的优势是不需要预先知道有哪些桶——
+	// 桶的组合（主体×模型×类别）随策略动态变化，
+	// 调用方无法枚举。
+	//
+	// 参数说明：
+	//   - ctx: 上下文
+	//   - namespace: 命名空间，通常是租户 ID
+	//   - limit: 单次回收的最大条数
+	//   - ttl: 桶过期秒数
+	//
+	// 返回说明：
+	//   - int64: 回收的预占条数
+	//   - int64: 归还的额度总量
+	//   - error: 执行失败
+	ReclaimNamespace(ctx context.Context, namespace string, limit int64, ttl int64) (int64, int64, error)
 	// Used 查询累计已用量。
 	Used(ctx context.Context, scope Scope) (int64, error)
 	// BucketUsed 查询桶内当前净占用额度。
@@ -395,6 +416,51 @@ func (s *RedisStore) Reclaim(
 	}
 	if len(values) < 3 {
 		return 0, 0, fmt.Errorf("quota: 回收脚本返回值长度异常, got=%d", len(values))
+	}
+	return values[1], values[2], nil
+}
+
+// ReclaimNamespace 回收指定命名空间下全部桶的过期预占。
+//
+// 参数说明：
+//   - ctx: 上下文
+//   - namespace: 命名空间，通常是租户 ID
+//   - limit: 单次回收的最大条数
+//   - ttl: 桶过期秒数
+//
+// 返回说明：
+//   - int64: 回收条数
+//   - int64: 归还额度合计
+//   - error: 执行失败
+//
+// 使用示例：
+//
+//	count, refund, err := store.ReclaimNamespace(ctx, "tenant-a", 200, 300)
+func (s *RedisStore) ReclaimNamespace(
+	ctx context.Context,
+	namespace string,
+	limit int64,
+	ttl int64,
+) (int64, int64, error) {
+	expiryKey := s.keys.ExpiryKey(namespace)
+	bucketPrefix := s.keys.BucketPrefix(namespace)
+	resvRoot := s.keys.ReservationRoot(namespace)
+
+	res, err := reclaimNamespaceScript.Run(ctx, s.client, []string{expiryKey, bucketPrefix},
+		0, limit, resvRoot, ttl)
+	if err != nil {
+		if redisx.IsUnavailable(err) {
+			return 0, 0, fmt.Errorf("%w: %w", ErrRedisUnavailable, err)
+		}
+		return 0, 0, fmt.Errorf("quota: 命名空间回收脚本执行失败: %w", err)
+	}
+
+	values, err := toInt64Slice(res)
+	if err != nil {
+		return 0, 0, err
+	}
+	if len(values) < 3 {
+		return 0, 0, fmt.Errorf("quota: 命名空间回收脚本返回值长度异常, got=%d", len(values))
 	}
 	return values[1], values[2], nil
 }

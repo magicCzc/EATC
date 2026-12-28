@@ -20,6 +20,9 @@ var releaseSrc string
 //go:embed scripts/reclaim.lua
 var reclaimSrc string
 
+//go:embed scripts/reclaim_ns.lua
+var reclaimNamespaceSrc string
+
 //go:embed scripts/reserve_chain.lua
 var reserveChainSrc string
 
@@ -35,6 +38,8 @@ var (
 	settleScript  = redisx.NewScript(settleSrc)
 	releaseScript = redisx.NewScript(releaseSrc)
 	reclaimScript = redisx.NewScript(reclaimSrc)
+	// 命名空间级回收脚本，一次覆盖该租户的全部桶。
+	reclaimNamespaceScript = redisx.NewScript(reclaimNamespaceSrc)
 
 	reserveChainScript = redisx.NewScript(reserveChainSrc)
 	settleChainScript  = redisx.NewScript(settleChainSrc)

@@ -217,6 +217,18 @@ func (h *Handler) buildProxy(up config.UpstreamConfig) *httputil.ReverseProxy {
 			r.URL.Host = target.Host
 			// 保留原始路径前缀，由路由规则决定是否剥离。
 			r.Host = target.Host
+			// 剥离路由前缀（strip_prefix）。
+			//
+			// 说明：
+			//   上游地址可能自带路径（如 https://api.example.com/v1），
+			//   而网关对外暴露的路径前缀（/v1/）不该再叠一层。
+			//
+			// IMPORTANT: 前缀来自请求作用域，不能在这里重新匹配路由——
+			//   Director 拿到的是 ReverseProxy 克隆出来的请求，
+			//   它的 URL 可能已被改写，重新匹配会命中错误的路由。
+			if scope, ok := r.Context().Value(ctxKeyScope).(*requestScope); ok && scope.stripPrefix != "" {
+				r.URL.Path = stripRoutePrefix(r.URL.Path, scope.stripPrefix)
+			}
 			// 渠道凭证替换：调用方带的是 EATC 自签的应用凭证，
 			// New API 不认识它——本架构里 New API 只承担渠道凭证层职责。
 			// IMPORTANT: 替换发生在转发层，调用方凭证不进入 New API，
@@ -265,11 +277,18 @@ func (h *Handler) buildProxy(up config.UpstreamConfig) *httputil.ReverseProxy {
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			// 错误细节只进日志，不进响应体。
+			// 响应体是给业务方看的，上游错误信息可能含内部拓扑或凭证片段。
 			h.log.Error("上游请求失败", "upstream", up.Name, "path", r.URL.Path, "error", err)
-			// 502 表示下游组件错误，对应统一错误码 50200。
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusBadGateway)
-			fmt.Fprintf(w, `{"code":50200,"message":"下游组件错误: %s","data":null}`, err.Error())
+			// IMPORTANT: 必须用 OpenAI 形状的错误体。
+			// 上游返回 4xx/5xx 时走 ModifyResponse → 已经是 OpenAI 形状；
+			// 若这里用 EATC 统一结构，同一个网关会吐出两种错误格式，
+			// OpenAI SDK 读 error.message 拿到空值，
+			// 业务方只看到 "unknown error"，排障信息全丢。
+			requestID := strings.TrimSpace(r.Header.Get(HeaderRequestID))
+			writeOpenAIError(w, http.StatusBadGateway, errTypeAPI,
+				"upstream_unavailable",
+				"上游服务暂时不可用，请稍后重试", requestID)
 		},
 	}
 	return rp
@@ -372,6 +391,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// IMPORTANT: 必须挂在 context 上，ReverseProxy 内部会克隆请求，
 	// 直接传指针无法跨到 Director 里。
 	scope := &requestScope{}
+	// 路由要求剥离前缀时，把前缀记到作用域上，
+	// 由 Director 在转发前执行剥离。
+	//
+	// IMPORTANT: strip_prefix 此前定义了却从不生效——
+	// 控制面/配置里打开它，上游收到的仍是带前缀的原始路径。
+	if route.StripPrefix {
+		scope.stripPrefix = route.PathPrefix
+	}
 	r = r.WithContext(context.WithValue(r.Context(), ctxKeyScope, scope))
 
 	// 2.2 入口强制鉴权（P4-2）。
@@ -496,6 +523,41 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if h.handleInjectionDecision(w, r, route, decision, requestID) {
 			h.emitRejected(base, http.StatusBadRequest, "prompt_injection_detected")
 			return
+		}
+	}
+
+	// 2.4 单请求输出 Token 上限裁剪。
+	//
+	// 说明：
+	//   - 位置在缓存查询之前：缓存键由请求体算出，
+	//     裁剪必须在算键之前完成，否则「裁剪后的请求」命中不了
+	//     「裁剪后写入的缓存」，缓存命中会永远失配；
+	//   - 位置在限流之后：限流是准入闸门，超限直接拒绝；
+	//     输出上限是「削峰」而非「拒绝」——把请求体里的 max_tokens
+	//     改小，让调用方拿到被限额的响应，而不是拿不到响应。
+	//
+	// IMPORTANT: max_tokens 此前定义了却从不生效。
+	//   控制面配的「单请求最大输出 Token」完全不起作用，
+	//   调用方想输出多少就输出多少，输出预算上限形同虚设。
+	if h.tpmlimit != nil && ids.Consumer != "" {
+		if limit, shadow := h.tpmlimit.MaxTokensLimit(ids.Consumer, scope.model); limit > 0 {
+			switch {
+			case shadow:
+				// 影子模式：只记录不裁剪，与 TPM/RPM 的影子语义一致。
+				h.log.Info("输出 Token 上限影子命中（只记录不裁剪）",
+					"request_id", requestID,
+					"model", scope.model,
+					"max_tokens_limit", limit)
+			default:
+				if declared, clamped := clampMaxTokensInBody(r, limit); clamped {
+					h.log.Info("已按策略裁剪单请求输出 Token 上限",
+						"request_id", requestID,
+						"model", scope.model,
+						"declared", declared,
+						"limit", limit)
+					h.metrics.IncMaxTokensClamped(route.Upstream)
+				}
+			}
 		}
 	}
 

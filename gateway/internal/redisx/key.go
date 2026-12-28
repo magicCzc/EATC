@@ -113,6 +113,35 @@ func (b *KeyBuilder) ReservationPrefix(namespace, bucketTag string) string {
 	return fmt.Sprintf("%sresv:%s:", b.Namespace(namespace), bucketTag)
 }
 
+// ReservationRoot 返回预占记录 key 的根前缀（不含桶标识部分）。
+//
+// 说明：命名空间级回收脚本用。
+// 它从索引成员里现场切出桶标识，再拼成完整 key，
+// 因此需要一个不含桶标识的根前缀。
+//
+// 参数说明：
+//   - namespace: 命名空间，通常是租户 ID
+//
+// 返回说明：
+//   - string: 前缀，形如 eatc:q:{tenant-a}:resv:
+func (b *KeyBuilder) ReservationRoot(namespace string) string {
+	return fmt.Sprintf("%sresv:", b.Namespace(namespace))
+}
+
+// BucketPrefix 返回预算桶 key 的前缀（不含桶标识部分）。
+//
+// 说明：命名空间级回收脚本用。
+// 桶标识与桶 key 后缀是同一份转义形式，可直接拼接。
+//
+// 参数说明：
+//   - namespace: 命名空间，通常是租户 ID
+//
+// 返回说明：
+//   - string: 前缀，形如 eatc:q:{tenant-a}:bucket:
+func (b *KeyBuilder) BucketPrefix(namespace string) string {
+	return fmt.Sprintf("%sbucket:", b.Namespace(namespace))
+}
+
 // ExpiryKey 返回悬挂预占索引的 key。
 //
 // 说明：索引是租户级共享的，成员自带桶标识做归属判定。

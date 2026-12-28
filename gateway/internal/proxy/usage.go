@@ -464,6 +464,14 @@ type requestScope struct {
 	deployment string
 	// provider 是本次请求实际命中的供应商标识，空表示未解析到。
 	provider string
+	// stripPrefix 是本次请求转发前需要剥离的路径前缀，空表示不剥离。
+	//
+	// 说明：来自路由规则的 strip_prefix 配置。
+	//
+	// IMPORTANT: 必须挂在请求作用域上，不能在 Director 里重新查路由。
+	//   Director 处理的是 ReverseProxy 克隆出来的请求，
+	//   它拿到的 URL 可能已被改写，重新匹配会命中错误的路由。
+	stripPrefix string
 }
 
 // 默认输出 Token 预估值。

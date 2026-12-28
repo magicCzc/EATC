@@ -124,12 +124,14 @@ type CheckResult struct {
 	// RetryAfterMS 是建议等待毫秒数（拒绝时有效）。
 	RetryAfterMS int
 	// Reason 是拒绝原因码：deny_policy / tpm_exceeded / rpm_exceeded /
-	// tplimit_unavailable / shadow_deny_policy / shadow_tpm_exceeded /
-	// shadow_rpm_exceeded。
+	// max_tokens_exceeded / tplimit_unavailable / shadow_deny_policy /
+	// shadow_tpm_exceeded / shadow_rpm_exceeded / shadow_max_tokens_exceeded。
 	Reason string
 	// TPMLimit / RPMLimit 记录命中的上限（日志与响应头用）。
 	TPMLimit int
 	RPMLimit int
+	// MaxTokensLimit 记录命中的单请求输出 Token 上限（日志用）。
+	MaxTokensLimit int
 	// DenyModel 是触发 deny 的规则模型（响应信息与日志用）。
 	DenyModel string
 	// ShadowHit 表示本次命中的是影子规则（P6-3）。
@@ -226,6 +228,54 @@ func parseCheckReply(res interface{}) (CheckResult, error) {
 	default:
 		return CheckResult{}, fmt.Errorf("tplimit: 未知返回类型 %T", res)
 	}
+}
+
+// MaxTokensLimit 返回本次请求生效的单请求输出 Token 上限。
+//
+// 参数说明：
+//   - consumer: [string] 消费方标识（"auth:" + key_hash）
+//   - model: [string] 本次请求的模型名（空视为通配）
+//
+// 返回说明：
+//   - [int] 上限值；0 表示不限
+//   - [bool] 是否处于影子模式（影子模式只报告不拦截）
+//
+// 说明：
+//
+//	组织链上多个主体可能各自声明上限，生效值取最小非零：
+//	链上任一层级收紧，整条链就收紧——与 TPM/RPM 的取小语义一致。
+//
+//	IMPORTANT: 这个字段此前定义了却从不读取，
+//	控制面上配的「单请求最大输出 Token」完全不起作用。
+//	现在由调用方据此裁剪请求，避免输出预算失控。
+func (l *Limiter) MaxTokensLimit(consumer, model string) (int, bool) {
+	s := l.snap.Load()
+	if s == nil || s.rs == nil {
+		return 0, false
+	}
+	rule, ok := s.rs.byRule[consumer]
+	if !ok || len(rule.Limits) == 0 {
+		return 0, false
+	}
+
+	limit := 0
+	shadow := false
+	for i := range rule.Limits {
+		lim := &rule.Limits[i]
+		// deny 规则不携带输出上限；模型不匹配的规则不适用。
+		if lim.Deny || (lim.ModelSlug != "" && lim.ModelSlug != model) {
+			continue
+		}
+		if lim.MaxTokens <= 0 {
+			continue
+		}
+		// 取最小非零值。
+		if limit == 0 || lim.MaxTokens < limit {
+			limit = lim.MaxTokens
+			shadow = lim.Shadow
+		}
+	}
+	return limit, shadow
 }
 
 // Check 请求到达时的准入检查。

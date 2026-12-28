@@ -278,6 +278,51 @@ func (r *Registry) Resolve(consumer string) *TenantRule {
 	return snap.defaultRule
 }
 
+// Namespaces 返回当前快照中出现的全部命名空间。
+//
+// 说明：供额度回收任务使用。
+// 回收任务需要知道要扫哪些命名空间，
+// 而命名空间来自租户规则——它随规则热更新而变化，
+// 因此每次扫描时都重新取一次当前快照。
+//
+// 参数说明：
+//   - 无
+//
+// 返回说明：
+//   - []string: 去重后的命名空间列表；无规则时返回兜底规则的命名空间
+func (r *Registry) Namespaces() []string {
+	snap := r.snap.Load()
+	if snap == nil {
+		if r.fallback == nil || r.fallback.Namespace == "" {
+			return nil
+		}
+		return []string{r.fallback.Namespace}
+	}
+
+	seen := make(map[string]struct{}, len(snap.rules)+1)
+	out := make([]string, 0, len(snap.rules)+1)
+	add := func(ns string) {
+		if ns == "" {
+			return
+		}
+		if _, ok := seen[ns]; ok {
+			return
+		}
+		seen[ns] = struct{}{}
+		out = append(out, ns)
+	}
+
+	for _, rule := range snap.rules {
+		if rule != nil {
+			add(rule.Namespace)
+		}
+	}
+	if snap.defaultRule != nil {
+		add(snap.defaultRule.Namespace)
+	}
+	return out
+}
+
 // StartReloader 启动 mtime 轮询热重载。
 //
 // 参数说明：

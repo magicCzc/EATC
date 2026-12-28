@@ -29,6 +29,14 @@ func (b *breaker) isOpen() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
+	// IMPORTANT: 总开关关闭时永不熔断。
+	// 之前 Enabled 只在配置里定义却从不读取，
+	// 用户把它设成 false 期望关掉熔断，实际仍然生效——
+	// 这种「配置写了不起作用」比没有配置更危险。
+	if !b.cfg.Enabled {
+		return false
+	}
+
 	if !b.state {
 		return false
 	}
@@ -49,6 +57,11 @@ func (b *breaker) isOpen() bool {
 func (b *breaker) record(failed bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+
+	// 总开关关闭时不做任何计数，避免无谓的写入开销。
+	if !b.cfg.Enabled {
+		return
+	}
 
 	if !failed {
 		// 成功即清零连续失败计数。
@@ -87,11 +100,20 @@ func newBreakerSet() *breakerSet {
 //
 // 返回说明：
 // - [*breaker] 熔断器实例
+//
+// 说明：
+//
+//	配置每次调用都刷新到已有实例上。
+//	否则熔断配置在实例创建时被快照固定，
+//	后续改 YAML 不会生效——同样属于「配置写了不起作用」。
 func (s *breakerSet) get(name string, cfg config.CircuitBreakerConfig) *breaker {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if b, ok := s.breakers[name]; ok {
+		b.mu.Lock()
+		b.cfg = cfg
+		b.mu.Unlock()
 		return b
 	}
 	b := &breaker{cfg: cfg}

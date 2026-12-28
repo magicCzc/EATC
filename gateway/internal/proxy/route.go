@@ -148,6 +148,43 @@ func (h *Handler) deploymentMeta(model, upstreamName string) (string, string, st
 	return upstreamName, "", ""
 }
 
+// stripRoutePrefix 从请求路径里剥离路由前缀。
+//
+// 参数说明：
+//   - path: [string] 原始请求路径，如 "/v1/chat/completions"
+//   - prefix: [string] 待剥离的前缀，如 "/v1/"
+//
+// 返回说明：
+//   - [string] 剥离后的路径；前缀不匹配时原样返回
+//
+// 说明：
+//
+//	剥离后保证以 "/" 开头：
+//	前缀 "/v1/" 剥掉后得到 "chat/completions"，
+//	直接用会让上游收到没有起始斜杠的非法路径。
+//
+//	前缀与路径完全相同时（如前缀 "/v1/"、路径 "/v1/"），
+//	结果是 "/" 而不是空串——空路径不是合法的 HTTP 请求目标。
+//
+// 使用示例：
+//
+//	stripRoutePrefix("/v1/chat/completions", "/v1/")  // => "/chat/completions"
+//	stripRoutePrefix("/v1/", "/v1/")                  // => "/"
+//	stripRoutePrefix("/api/health", "/v1/")            // => "/api/health"
+func stripRoutePrefix(path, prefix string) string {
+	if prefix == "" || !strings.HasPrefix(path, prefix) {
+		return path
+	}
+	trimmed := strings.TrimPrefix(path, prefix)
+	if trimmed == "" {
+		return "/"
+	}
+	if !strings.HasPrefix(trimmed, "/") {
+		return "/" + trimmed
+	}
+	return trimmed
+}
+
 // rewriteModelInBody 改写请求体里的 model 字段。
 //
 // 参数说明：
