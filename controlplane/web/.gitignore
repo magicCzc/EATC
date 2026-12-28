@@ -1,0 +1,6 @@
+# 前端依赖与构建产物不纳入版本管理。
+node_modules/
+dist/*
+!dist/.gitkeep
+tsconfig.tsbuildinfo
+*.timestamp-*.mjs

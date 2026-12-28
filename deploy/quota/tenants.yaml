@@ -1,0 +1,30 @@
+# EATC 多租户额度规则（支持热更新：修改后约 2 秒生效，无需重启网关）
+#
+# 匹配模型：
+#   请求进来 → 入口代理从凭证算出消费方标识（auth:<FNV-1a 哈希>）
+#           → 精确匹配下方 tenants 列表 → 命中则用该租户的独立桶与限额
+#           → 未命中 → 用 default 规则
+#
+# 硬约束：
+#   1. consumer 只允许存哈希（auth:<hash> / key:<hash>），禁止存原始凭证。
+#      哈希算法与入口代理同源（FNV-1a 64 位，fmt %x 格式）。
+#      setup-newapi-channel.ps1 会自动把业务令牌的哈希注册进来，无需手算。
+#   2. limit <= 0 表示不限额。
+#   3. class_limits 存在时按请求类别覆盖 limit（chat / embedding / rerank / batch / other）。
+#   4. weights / fail_open / reservation_ttl 未设置时继承网关主配置。
+#
+# 控制面建成前以本文件下发过渡；建成后改为接口下发，本文件退役。
+
+# 未注册消费方的兜底规则。
+# 说明：fail_open=false —— 即使是未知消费方，Redis 故障时也拒绝（预算硬约束优先）。
+default:
+  namespace: default
+  limit: 10000000
+  fail_open: false
+
+# 已注册租户。consumer 字段由 setup 脚本写入。
+tenants:
+  - consumer: "auth:31bce3e30f025995"
+    namespace: tenant-default
+    subject_id: app-default
+    limit: 10000000

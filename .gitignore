@@ -1,0 +1,64 @@
+# ---------------------------------------------------------------------------
+# EATC 仓库忽略规则
+#
+# 原则：仓库只收录「源码 + 文档 + 配置模板」，
+#       构建产物、运行数据、下载的第三方二进制一律不入库，
+#       需要的组件由 scripts/download-components.ps1 按需拉取。
+# ---------------------------------------------------------------------------
+
+# 运行期目录：构建产物、可执行文件、虚拟环境、运行数据、日志、数据库。
+# 这是整个项目体积最大的部分（>1.4 GB），且全部可再生。
+/runtime/
+
+# 控制面运行期产物（测试二进制与日志）。
+/controlplane/runtime/
+
+# 前端依赖与构建产物。
+# dist/ 只保留 .gitkeep 占位：go:embed all:dist 需要该目录存在才能编译。
+node_modules/
+/controlplane/web/dist/*
+!/controlplane/web/dist/.gitkeep
+/controlplane/web/tsconfig.tsbuildinfo
+
+# 第三方二进制组件（体积大且有官方发布渠道，不重复分发）。
+# 获取方式见 scripts/download-components.ps1。
+/deploy/newapi/*.exe
+/deploy/newapi/*.zip
+
+# 测试桩编译产物（由 scripts/build.ps1 生成，源码在 tests/*/main.go）。
+tests/mockupstream/*.exe
+tests/oidcmock/*.exe
+
+# Python 缓存。
+__pycache__/
+*.py[cod]
+
+# 数据库文件（New API 的 SQLite、控制面备份等）。
+*.db
+*.db-shm
+*.db-wal
+*.dump
+
+# 日志。
+*.log
+
+# 本地环境变量与私有覆盖配置（可能含真实密钥）。
+.env
+.env.*
+!.env.example
+*.local.yaml
+*.local.yml
+
+# 编辑器与操作系统。
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Go 工作区缓存与构建缓存。
+/controlplane/web/node_modules/
+go.work.sum
+
+# 前端 dist 占位文件：go:embed all:dist 需要目录存在才能编译，
+# 因此保留 .gitkeep，但忽略目录内其余内容（见上）。

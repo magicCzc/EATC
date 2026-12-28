@@ -1,0 +1,80 @@
+# 控制面服务配置
+#
+# 说明：
+#   - 所有相对路径以「本文件所在目录」为基准解析，与进程 cwd 无关。
+#   - auth.secret_key 生产环境必须用环境变量覆盖，不要写进版本库。
+
+server:
+  listen: "127.0.0.1:8081"
+  read_timeout: 30s
+  write_timeout: 30s
+  idle_timeout: 120s
+  shutdown_timeout: 15s
+
+database:
+  # 本机 PostgreSQL，由 scripts/start-postgres.ps1 启动
+  #
+  # IMPORTANT: 连接串内含账号密码，属敏感凭据。
+  #   生产环境：设置环境变量 EATC_DATABASE_DSN 注入完整连接串
+  #   本机开发：留空则使用内置默认值 postgres://eatc:eatc@127.0.0.1:5432/eatc
+  dsn: "${EATC_DATABASE_DSN:-postgres://eatc:eatc@127.0.0.1:5432/eatc?sslmode=disable}"
+  max_conns: 10
+  min_conns: 2
+  connect_timeout: 10s
+  statement_timeout: 30s
+
+log:
+  level: "info"
+  format: "text"
+
+auth:
+  # IMPORTANT: 令牌签名密钥泄露即等于任意伪造访问令牌。
+  #   生产环境：必须设置环境变量 EATC_AUTH_SECRET_KEY 注入真实密钥
+  #   本机开发：留空则回退到内置开发默认值（仅本机，生产严禁）
+  secret_key: "${EATC_AUTH_SECRET_KEY:-eatc-dev-secret-change-me}"
+  token_ttl: 2h
+  refresh_ttl: 168h
+
+ingest:
+  # 数据面上报用的服务令牌。
+  #
+  # 说明：
+  #   - 网关通过该令牌向 /api/v1/ingest/events 推送用量事件
+  #   - 与网关配置 telemetry.service_token 必须保持一致
+  #   - 留空表示禁用摄取入口（此时任何上报都会被拒绝）
+  #
+  # IMPORTANT: 生产环境通过环境变量 EATC_INGEST_SERVICE_TOKEN 注入，
+  #   网关与控制面必须使用同一个值。
+  service_token: "${EATC_INGEST_SERVICE_TOKEN:-eatc-ingest-dev-token}"
+
+# SSO 单点登录（P2-4，OIDC 授权码流程）。
+#
+# 说明：
+#   - issuer 指向 tests/oidcmock 测试桩（scripts/start-oidcmock.ps1 启动）
+#   - client_secret 与测试桩内置常量一致，仅用于本机验证
+#   - JIT 建号：首次登录自动建号并挂 default 租户的 tenant_viewer 角色
+sso:
+  enabled: true
+  issuer: "http://127.0.0.1:18099"
+  client_id: "eatc-controlplane"
+  # IMPORTANT: OIDC 客户端密钥。
+  #   生产环境：设置环境变量 EATC_SSO_CLIENT_SECRET 注入
+  #   本机开发：留空则回退到测试桩内置常量（仅本机验证）
+  client_secret: "${EATC_SSO_CLIENT_SECRET:-eatc-mock-idp-secret}"
+  redirect_url: "http://127.0.0.1:8081/api/v1/auth/sso/callback"
+  default_tenant_slug: "vt-1797925781336"
+  default_role_slug: "tenant_viewer"
+
+# 对账定时调度（P4-6）。
+#
+# 说明：
+#   - 调度器到点后会拉取「外部账单」并自动完成对账比对；
+#   - IMPORTANT: 账单必须来自外部（上游账单 URL / 本地账单文件），
+#     绝不用本地 usage_records 聚合出的数据当账单——
+#     那叫「自对账」，自己跟自己核对永远对得上，对账就失去意义；
+#   - 取不到账单时，调度器只把账期标记为待对账，等人工上传；
+#   - 扫描周期 10 分钟：调度器只负责「到点触发」，
+#     真正的触发时刻由每条规则的 day_of_month / run_hour 决定。
+reconcile:
+  enabled: true
+  scan_interval: 10m

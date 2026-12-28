@@ -1,0 +1,8 @@
+go 1.25.1
+
+use (
+	./controlplane
+	./gateway
+	./tests/mockupstream
+	./tests/oidcmock
+)

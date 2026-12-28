@@ -1,0 +1,381 @@
+// Package obsv 提供网关的 Prometheus 指标封装。
+//
+// 指标命名对齐 PRD 第 2.4 节列出的监控维度（upstream / 模型部署 / 网关健康），
+// 但不与 Higress 的 route_upstream_model_consumer_metric_* 强绑定，
+// 便于后续迁移到 Higress 时保留自研指标的统一出口。
+package obsv
+
+import (
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+)
+
+// Metrics 汇总网关暴露的全部指标。
+type Metrics struct {
+	// registry 是独立的 Prometheus 注册表，避免与默认全局注册表冲突。
+	registry *prometheus.Registry
+	// requestTotal 统计请求总数。
+	requestTotal *prometheus.CounterVec
+	// requestDuration 统计请求延迟分布。
+	requestDuration *prometheus.HistogramVec
+	// firstTokenLatency 统计首 token 延迟。
+	//
+	// IMPORTANT: 只在流式响应下有意义（非流式响应的首字节即全部内容，
+	// 记进去会污染分位数），因此只在检测到 SSE 时才观测。
+	firstTokenLatency *prometheus.HistogramVec
+	// rateLimited 统计被限流拒绝的请求数。
+	rateLimited *prometheus.CounterVec
+	// authRejected 统计被入口鉴权拒绝的请求数。
+	//
+	// NOTE: reason 标签区分拒绝原因（缺凭证/凭证无效/目录不可用），
+	// 安全审计时可直接按此标签定位攻击面。
+	authRejected *prometheus.CounterVec
+	// injectionDetected 统计检出提示词注入痕迹的请求数。
+	//
+	// NOTE: category 标签是注入类别（instruction_override 等），
+	// action 标签区分「仅记录」与「已阻断」。
+	// 安全运营可按 category 定位攻击手法分布。
+	injectionDetected *prometheus.CounterVec
+	// agentBlocked 统计被智能体熔断拦下的请求数。
+	//
+	// NOTE: reason 标签区分拒绝原因
+	//（agent_disabled 已禁用 / blocklist_unavailable 名单不可用）。
+	// 治理运营可据此区分「主动熔断」与「服务异常」。
+	//
+	// IMPORTANT: 标签里不放 agent_slug——
+	// slug 由调用方自由声明，放进标签会导致标签基数无界膨胀。
+	agentBlocked *prometheus.CounterVec
+	// circuitOpen 统计熔断触发的次数。
+	circuitOpen *prometheus.CounterVec
+	// tokenUsage 统计 Token 消耗量。
+	//
+	// NOTE: direction 标签区分输入/输出，用 prometheus rate() 即可算出消耗速率。
+	tokenUsage *prometheus.CounterVec
+	// inFlight 反映当前在途请求数，即并发连接数。
+	inFlight *prometheus.GaugeVec
+	// gatewayUp 反映网关自身存活状态。
+	gatewayUp prometheus.Gauge
+	// upstreamHealth 反映各上游的熔断状态，1 为健康。
+	upstreamHealth *prometheus.GaugeVec
+	// quotaExceeded 统计因额度不足被拒绝的请求数。
+	quotaExceeded *prometheus.CounterVec
+	// quotaError 统计额度层异常次数。
+	quotaError *prometheus.CounterVec
+	// quotaReserved 统计累计预占额度。
+	quotaReserved *prometheus.CounterVec
+	// quotaSettled 统计累计结算额度。
+	quotaSettled *prometheus.CounterVec
+}
+
+// New 创建指标集合并注册所有指标。
+//
+// 返回说明：
+// - [*Metrics] 指标集合实例
+func New() *Metrics {
+	registry := prometheus.NewRegistry()
+
+	m := &Metrics{
+		registry: registry,
+		requestTotal: prometheus.NewCounterVec(
+			prometheus.CounterOpts{
+				Name: "eatc_gateway_request_total",
+				Help: "网关转发的请求总数",
+			},
+			[]string{"upstream", "path", "status"},
+		),
+		requestDuration: prometheus.NewHistogramVec(
+			prometheus.HistogramOpts{
+				Name:    "eatc_gateway_request_duration_seconds",
+				Help:    "网关转发请求的延迟分布",
+				Buckets: []float64{0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120},
+			},
+			[]string{"upstream", "path"},
+		),
+		firstTokenLatency: prometheus.NewHistogramVec(
+			prometheus.HistogramOpts{
+				Name:    "eatc_gateway_first_token_seconds",
+				Help:    "流式响应首 token 延迟（Time To First Token）",
+				Buckets: []float64{0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30},
+			},
+			[]string{"upstream", "path"},
+		),
+		rateLimited: prometheus.NewCounterVec(
+			prometheus.CounterOpts{
+				Name: "eatc_gateway_rate_limited_total",
+				Help: "被限流拒绝的请求数",
+			},
+			[]string{"upstream"},
+		),
+		authRejected: prometheus.NewCounterVec(
+			prometheus.CounterOpts{
+				Name: "eatc_gateway_auth_rejected_total",
+				Help: "被入口鉴权拒绝的请求数",
+			},
+			[]string{"upstream", "reason"},
+		),
+		injectionDetected: prometheus.NewCounterVec(
+			prometheus.CounterOpts{
+				Name: "eatc_gateway_injection_detected_total",
+				Help: "检出提示词注入痕迹的请求数",
+			},
+			[]string{"upstream", "category", "action"},
+		),
+		agentBlocked: prometheus.NewCounterVec(
+			prometheus.CounterOpts{
+				Name: "eatc_gateway_agent_blocked_total",
+				Help: "被智能体熔断拦下的请求数",
+			},
+			[]string{"upstream", "reason"},
+		),
+		circuitOpen: prometheus.NewCounterVec(
+			prometheus.CounterOpts{
+				Name: "eatc_gateway_circuit_open_total",
+				Help: "熔断器打开的累计次数",
+			},
+			[]string{"upstream"},
+		),
+		tokenUsage: prometheus.NewCounterVec(
+			prometheus.CounterOpts{
+				Name: "eatc_gateway_token_usage_total",
+				Help: "Token 消耗量，direction 标签区分 input/output",
+			},
+			[]string{"upstream", "model", "direction"},
+		),
+		inFlight: prometheus.NewGaugeVec(
+			prometheus.GaugeOpts{
+				Name: "eatc_gateway_in_flight_requests",
+				Help: "当前在途请求数（并发连接数）",
+			},
+			[]string{"upstream"},
+		),
+		gatewayUp: prometheus.NewGauge(
+			prometheus.GaugeOpts{
+				Name: "eatc_gateway_up",
+				Help: "网关存活状态，1 表示存活",
+			},
+		),
+		upstreamHealth: prometheus.NewGaugeVec(
+			prometheus.GaugeOpts{
+				Name: "eatc_gateway_upstream_health",
+				Help: "上游健康状态，1 表示可用，0 表示熔断中",
+			},
+			[]string{"upstream"},
+		),
+		quotaExceeded: prometheus.NewCounterVec(
+			prometheus.CounterOpts{
+				Name: "eatc_gateway_quota_exceeded_total",
+				Help: "因额度不足被拒绝的请求数",
+			},
+			[]string{"upstream"},
+		),
+		quotaError: prometheus.NewCounterVec(
+			prometheus.CounterOpts{
+				Name: "eatc_gateway_quota_error_total",
+				Help: "额度层异常次数（不含额度不足）",
+			},
+			[]string{"upstream"},
+		),
+		quotaReserved: prometheus.NewCounterVec(
+			prometheus.CounterOpts{
+				Name: "eatc_gateway_quota_reserved_total",
+				Help: "累计预占额度",
+			},
+			[]string{"upstream"},
+		),
+		quotaSettled: prometheus.NewCounterVec(
+			prometheus.CounterOpts{
+				Name: "eatc_gateway_quota_settled_total",
+				Help: "累计结算额度（按真实用量）",
+			},
+			[]string{"upstream"},
+		),
+	}
+
+	registry.MustRegister(
+		m.requestTotal,
+		m.requestDuration,
+		m.firstTokenLatency,
+		m.rateLimited,
+		m.authRejected,
+		m.injectionDetected,
+		m.agentBlocked,
+		m.circuitOpen,
+		m.tokenUsage,
+		m.inFlight,
+		m.gatewayUp,
+		m.upstreamHealth,
+		m.quotaExceeded,
+		m.quotaError,
+		m.quotaReserved,
+		m.quotaSettled,
+	)
+	m.gatewayUp.Set(1)
+	return m
+}
+
+// Observe 记录一次请求的结果。
+//
+// 参数说明：
+// - upstream: [string] 上游名称
+// - path: [string] 请求路径
+// - status: [int] HTTP 状态码
+// - latency: [time.Duration] 请求耗时
+func (m *Metrics) Observe(upstream, path string, status int, latency time.Duration) {
+	m.requestTotal.WithLabelValues(upstream, path, strconv.Itoa(status)).Inc()
+	m.requestDuration.WithLabelValues(upstream, path).Observe(latency.Seconds())
+}
+
+// ObserveFirstToken 记录流式响应的首 token 延迟。
+//
+// 参数说明：
+// - upstream: [string] 上游名称
+// - path: [string] 请求路径
+// - latency: [time.Duration] 首 token 延迟
+func (m *Metrics) ObserveFirstToken(upstream, path string, latency time.Duration) {
+	m.firstTokenLatency.WithLabelValues(upstream, path).Observe(latency.Seconds())
+}
+
+// AddTokens 记录 Token 消耗量。
+//
+// 参数说明：
+// - upstream: [string] 上游名称
+// - model: [string] 模型名
+// - inputTokens: [int] 输入 Token 数
+// - outputTokens: [int] 输出 Token 数
+// - cachedTokens: [int] 命中上游提示词缓存的 Token 数
+//
+// 说明：
+//   只有拿到真实 usage 才调用本方法。上游未返回 usage 时不调用，
+// 绝不用估算值冒充真实消耗。
+func (m *Metrics) AddTokens(upstream, model string, inputTokens, outputTokens, cachedTokens int) {
+	// NOTE: 缓存命中率由 PromQL 计算：rate(cached) / rate(input)。
+	if inputTokens > 0 {
+		m.tokenUsage.WithLabelValues(upstream, model, "input").Add(float64(inputTokens))
+	}
+	if outputTokens > 0 {
+		m.tokenUsage.WithLabelValues(upstream, model, "output").Add(float64(outputTokens))
+	}
+	if cachedTokens > 0 {
+		m.tokenUsage.WithLabelValues(upstream, model, "cached").Add(float64(cachedTokens))
+	}
+}
+
+// IncInFlight 增加在途请求计数。
+//
+// 参数说明：
+// - upstream: [string] 上游名称
+func (m *Metrics) IncInFlight(upstream string) {
+	m.inFlight.WithLabelValues(upstream).Inc()
+}
+
+// DecInFlight 减少在途请求计数。
+//
+// 参数说明：
+// - upstream: [string] 上游名称
+func (m *Metrics) DecInFlight(upstream string) {
+	m.inFlight.WithLabelValues(upstream).Dec()
+}
+
+// IncRateLimited 记录一次限流拒绝。
+//
+// 参数说明：
+// - upstream: [string] 上游名称
+func (m *Metrics) IncRateLimited(upstream string) {
+	m.rateLimited.WithLabelValues(upstream).Inc()
+}
+
+// IncAuthRejected 记录一次入口鉴权拒绝。
+//
+// 参数说明：
+// - upstream: [string] 上游名称
+// - reason: [string] 拒绝原因（missing_credential / invalid_credential /
+//   catalog_unavailable）
+func (m *Metrics) IncAuthRejected(upstream, reason string) {
+	m.authRejected.WithLabelValues(upstream, reason).Inc()
+}
+
+// IncInjectionDetected 记录一次提示词注入检出。
+//
+// 参数说明：
+//   - upstream: [string] 上游名称
+//   - category: [string] 注入类别
+//   - action: [string] 处置动作：logged（仅记录）/ blocked（已阻断）
+func (m *Metrics) IncInjectionDetected(upstream, category, action string) {
+	m.injectionDetected.WithLabelValues(upstream, category, action).Inc()
+}
+
+// IncAgentBlocked 记录一次被智能体熔断拦下的请求。
+//
+// 参数说明：
+// - upstream: [string] 上游名称
+// - reason: [string] 拒绝原因：agent_disabled / blocklist_unavailable
+func (m *Metrics) IncAgentBlocked(upstream, reason string) {
+	m.agentBlocked.WithLabelValues(upstream, reason).Inc()
+}
+
+// IncCircuitOpen 记录一次熔断触发。
+//
+// 参数说明：
+// - upstream: [string] 上游名称
+func (m *Metrics) IncCircuitOpen(upstream string) {
+	m.circuitOpen.WithLabelValues(upstream).Inc()
+}
+
+// IncQuotaExceeded 记录一次因额度不足被拒绝的请求。
+//
+// 参数说明：
+// - upstream: [string] 上游名称
+func (m *Metrics) IncQuotaExceeded(upstream string) {
+	m.quotaExceeded.WithLabelValues(upstream).Inc()
+}
+
+// IncQuotaError 记录一次额度层异常（非额度不足导致的失败）。
+//
+// 参数说明：
+// - upstream: [string] 上游名称
+func (m *Metrics) IncQuotaError(upstream string) {
+	m.quotaError.WithLabelValues(upstream).Inc()
+}
+
+// AddQuotaReserved 记录一次额度预占。
+//
+// 参数说明：
+// - upstream: [string] 上游名称
+// - cost: [int64] 预占额度
+func (m *Metrics) AddQuotaReserved(upstream string, cost int64) {
+	m.quotaReserved.WithLabelValues(upstream).Add(float64(cost))
+}
+
+// AddQuotaSettled 记录一次额度结算。
+//
+// 参数说明：
+// - upstream: [string] 上游名称
+// - cost: [int64] 实际消耗额度
+func (m *Metrics) AddQuotaSettled(upstream string, cost int64) {
+	m.quotaSettled.WithLabelValues(upstream).Add(float64(cost))
+}
+
+// SetUpstreamHealth 设置上游健康状态。
+//
+// 参数说明：
+// - upstream: [string] 上游名称
+// - healthy: [bool] 是否健康
+func (m *Metrics) SetUpstreamHealth(upstream string, healthy bool) {
+	if healthy {
+		m.upstreamHealth.WithLabelValues(upstream).Set(1)
+		return
+	}
+	m.upstreamHealth.WithLabelValues(upstream).Set(0)
+}
+
+// Handler 返回暴露指标的 HTTP Handler。
+//
+// 返回说明：
+// - [http.Handler] 指标 Handler
+func (m *Metrics) Handler() http.Handler {
+	return promhttp.HandlerFor(m.registry, promhttp.HandlerOpts{})
+}

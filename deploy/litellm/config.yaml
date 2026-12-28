@@ -1,0 +1,116 @@
+# LiteLLM Proxy 配置（Phase 0 本机验证形态）
+#
+# 职责边界：供应商适配、模型路由、Fallback、Token 统计。
+# 应用凭证与渠道管理由 New API 承担，此处不重复实现。
+#
+# 关键设计：
+#   1. model_name 是客户端请求用的别名；同名多部署构成负载均衡组。
+#   2. fallbacks 实现主模型失败后回退到备用模型组。
+#   3. custom_callbacks 模块负责把统一 request_id 回写到响应头，
+#      使 New API 能捕获 upstream_request_id，打通两侧关联。
+
+model_list:
+  # 主模型组：正常可用
+  - model_name: eatc-main
+    litellm_params:
+      model: openai/mock-gpt-4o
+      api_base: http://127.0.0.1:4100/v1
+      api_key: os.environ/MOCK_UPSTREAM_KEY
+      timeout: 60
+    model_info:
+      id: mock-deployment-1
+
+  # 备用模型组：主模型失败时由 fallbacks 切换过来
+  - model_name: eatc-backup
+    litellm_params:
+      model: openai/mock-gpt-4o
+      api_base: http://127.0.0.1:4100/v1
+      api_key: os.environ/MOCK_UPSTREAM_KEY
+      timeout: 60
+    model_info:
+      id: mock-deployment-2
+
+  # 故障模型组：恒定返回 500，用于验证 fallback 与错误码透传
+  - model_name: eatc-broken
+    litellm_params:
+      model: openai/mock-fail
+      api_base: http://127.0.0.1:4100/v1
+      api_key: os.environ/MOCK_UPSTREAM_KEY
+      timeout: 60
+    model_info:
+      id: mock-deployment-fail
+
+  # 上游错误码场景组：返回可配置的 4xx，用于验证错误码原样透传
+  # IMPORTANT: 这些模型组不配 fallback，否则 4xx 会被 fallback 路径改写，
+  # 无法验证「上游错误码透传」这一项。
+  - model_name: eatc-err400
+    litellm_params:
+      model: openai/mock-err400
+      api_base: http://127.0.0.1:4100/v1
+      api_key: os.environ/MOCK_UPSTREAM_KEY
+      timeout: 60
+    model_info:
+      id: mock-deployment-err400
+
+  - model_name: eatc-err401
+    litellm_params:
+      model: openai/mock-err401
+      api_base: http://127.0.0.1:4100/v1
+      api_key: os.environ/MOCK_UPSTREAM_KEY
+      timeout: 60
+    model_info:
+      id: mock-deployment-err401
+
+  - model_name: eatc-err429
+    litellm_params:
+      model: openai/mock-err429
+      api_base: http://127.0.0.1:4100/v1
+      api_key: os.environ/MOCK_UPSTREAM_KEY
+      timeout: 60
+    model_info:
+      id: mock-deployment-err429
+
+  # 超时场景组：上游延迟 30 秒，本组超时设为 5 秒
+  # IMPORTANT: timeout 必须小于上游延迟，否则不会触发超时路径。
+  - model_name: eatc-timeout
+    litellm_params:
+      model: openai/mock-slow
+      api_base: http://127.0.0.1:4100/v1
+      api_key: os.environ/MOCK_UPSTREAM_KEY
+      timeout: 5
+    model_info:
+      id: mock-deployment-timeout
+
+router_settings:
+  routing_strategy: simple-shuffle
+  # 主模型组重试耗尽后切到备用组
+  # IMPORTANT: 只对 eatc-main / eatc-broken 配 fallback。
+  # 错误码场景组与超时组不配 fallback，否则会掩盖待验证的行为。
+  fallbacks:
+    - {"eatc-main": ["eatc-backup"]}
+    - {"eatc-broken": ["eatc-backup"]}
+  num_retries: 1
+  allowed_fails: 3
+  cooldown_time: 30
+  # 允许客户端透传 trace 相关头，便于链路关联
+  enable_pre_call_checks: true
+
+litellm_settings:
+  drop_params: true
+  # 自定义回调：回写统一请求 ID + 逐条上报调用事件。
+  # IMPORTANT: 必须用 callbacks 而非 success_callback。
+  # 原因：LiteLLM 的响应头 hook 能力检测只扫描 litellm.callbacks，
+  # success_callback 进的是 litellm.success_callback，会导致
+  # async_post_call_response_headers_hook 被整体跳过（静默不生效）。
+  callbacks: ["eATC_callbacks.proxy_handler_instance"]
+  success_callback: ["eATC_callbacks.EATCUsageSink"]
+  failure_callback: ["eATC_callbacks.EATCUsageSink"]
+  # 开启上游请求 ID 透传，供应商返回的 x-request-id 会以 llm_provider- 前缀回传
+  include_provider_response_id: true
+  # 流式场景要求上游回传 usage，否则统计口径无法对齐
+  request_timeout: 60
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  # 未接 PostgreSQL 时不启用虚拟密钥与 spend logs，仅做协议转发验证
+  # database_url: os.environ/DATABASE_URL

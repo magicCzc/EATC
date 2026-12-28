@@ -1,0 +1,216 @@
+# 网关配置文件（Phase 0 本机验证形态）
+#
+# 说明：当前以自研 Go 入口代理平替 Higress 的数据面入口职责。
+# 上生产切回 Higress 时，本文件对应的能力映射见 docs/Phase0-组件调研报告.md 第二节能力差距清单。
+
+server:
+  # NOTE: 18080 是自研入口代理的独立端口段（18080-18099），
+  # 与既有项目 admission-gateway 的 8080-8090 段刻意错开，
+  # 便于两套栈在本机共存做对比验证。
+  listen: "127.0.0.1:18080"
+  read_timeout: 30s
+  # SSE 流式响应需要长连接，写超时设为 0 表示不限制。
+  write_timeout: 0s
+  idle_timeout: 120s
+
+upstreams:
+  - name: newapi
+    target: "http://127.0.0.1:3000"
+    # 上游超时需覆盖流式请求的完整生命周期。
+    timeout: 300s
+    # 渠道凭证：转发到 New API 时用它替换调用方的 EATC 凭证。
+    # New API 只承担渠道凭证层职责，不认识 EATC 自签的应用凭证。
+    # 值来自 runtime/newapi-channel.json 的 appKey（scripts/setup-newapi-channel.ps1 产出）。
+    #
+    # IMPORTANT: 渠道密钥属敏感凭据，公开仓库中只保留占位符。
+    #   生产环境：设置环境变量 EATC_UPSTREAM_CREDENTIAL
+    #   本机开发：运行 scripts/setup-newapi-channel.ps1 后把 appKey 填入下方，
+    #             或同样通过 EATC_UPSTREAM_CREDENTIAL 注入。
+    credential: "${EATC_UPSTREAM_CREDENTIAL:-}"
+
+routes:
+  # OpenAI 兼容接口（业务应用调用入口）
+  - path_prefix: "/v1/"
+    upstream: newapi
+    strip_prefix: false
+    # 入口强制鉴权（P4-2）：调用方必须携带控制面签发的有效凭证。
+    auth_required: true
+  # New API 管理接口（控制面调用入口）
+  - path_prefix: "/api/"
+    upstream: newapi
+    strip_prefix: false
+    # 管理接口同样要求凭证。
+    #
+    # IMPORTANT: 这条路由直通 New API 的 token/channel 管理能力，
+    # 未鉴权时等于把渠道密钥管理权对外开放（S7 评审风险）。
+    auth_required: true
+
+ratelimit:
+  enabled: true
+  default_rpm: 600
+  per_key_rpm: 120
+  burst: 2
+
+circuit_breaker:
+  enabled: true
+  failure_threshold: 5
+  cooldown: 30s
+
+metrics:
+  enabled: true
+  path: /metrics
+
+# 额度层（PRD 硬约束：预算硬上限必须在请求路径中做可靠的额度预留或原子检查）
+#
+# 规则来源（P5-1）：控制面 /api/v1/dataplane/quota-rules 按
+#   budgets 表 + 生效凭证 + 组织链实时装配，网关每 rules_poll_interval
+#   秒拉取一次并整体替换快照（失败沿用旧规则）；tenants.yaml 退化为
+#   「控制面不可用时的兜底基线」。
+quota:
+  enabled: true
+  redis_addr: "127.0.0.1:6379"
+  redis_db: 0
+  # 前缀与既有项目隔离：eatc:q vs q / aigw:quota
+  key_prefix: "eatc:q"
+  # 规则来源：api = 控制面下发；file = 仅本地文件（默认）。
+  rules_source: "api"
+  rules_poll_interval: 5
+  # 多租户规则文件（兜底基线）。相对路径以本配置文件目录为基准解析。
+  # api 模式下仅作为控制面不可用时的静态兜底；未命中规则的消费方落到下方静态默认值。
+  tenants_file: "../../deploy/quota/tenants.yaml"
+  namespace: "default"
+  class: "chat"
+  # 静态默认限额（未配置 tenants_file 或未命中规则时生效）。
+  limit: 10000000
+  # 预占有效期（秒）：必须大于上游最坏情况的请求时长。
+  reservation_ttl: 300
+  # Redis 不可用时拒绝请求（预算硬约束优先于可用性）。
+  fail_open: false
+  # 加权系数：输入输出各计 1，缓存命中不计费。
+  input_weight: 1
+  output_weight: 1
+  cached_weight: 0
+
+# TPM/RPM 策略限流（PRD 缺口 #9：控制面 policy_rules 下发 + 网关滑动窗口执行）
+#
+# 说明：
+#   - 规则来源：控制面 GET /api/v1/dataplane/policy-rules（published 策略），
+#     端点与令牌复用下方 telemetry 段；
+#   - 窗口统计基于真实 usage 结算（响应后），到达时用预估做准入；
+#   - Redis 与额度层共用实例，键前缀 eatc:tl 与额度键 eatc:q 分开。
+policy_rules:
+  enabled: true
+  redis_addr: "127.0.0.1:6379"
+  redis_db: 0
+  key_prefix: "eatc:tl"
+  window_sec: 60
+  rules_poll_interval: 5
+  # Redis 不可用时放行（限流是可用性保护；要严格限流改为 false）。
+  fail_open: true
+
+# 用量事件上报（PRD：用量与成本必须来自真实调用，不得伪造）
+#
+# 说明：
+#   网关不直连数据库，用量事件通过 HTTP 推送到控制面摄取接口，
+#   由控制面统一落库并按生效价格核算成本。
+telemetry:
+  enabled: true
+  control_plane_url: "http://127.0.0.1:8081"
+  # 服务令牌：与控制面 ingest.service_token 保持一致。
+  #
+  # IMPORTANT: 服务令牌属敏感凭据，公开仓库中只保留占位符。
+  #   生产环境：设置环境变量 EATC_INGEST_SERVICE_TOKEN（两侧同值）
+  #   本机开发：留空即不启用数据面上报。
+  service_token: "${EATC_INGEST_SERVICE_TOKEN:-}"
+  # 内存队列长度：队列满时丢弃事件并计数，绝不阻塞响应路径。
+  queue_size: 4096
+  # 单次上报的最大条数。
+  batch_size: 50
+  # 刷新间隔（秒）。
+  flush_interval: 2
+  # 单次上报超时（秒）。
+  request_timeout: 5
+  # 本地兜底目录：控制面不可用时事件暂存于此，恢复后重投。
+  # 相对路径以本配置文件所在目录为基准解析。
+  spool_dir: "../../runtime/spool"
+
+# 入口凭证强制校验（P4-2）
+#
+# 说明：
+#   - 凭证目录（生效凭证的哈希清单）由控制面下发，
+#     端点 GET /api/v1/dataplane/credential-catalog，
+#     令牌与地址复用下方 telemetry 段；
+#   - 目录只含哈希，网关侧做一次本地哈希表查找即可完成校验，
+#     不会给每个请求增加网络往返；
+#   - 拉取失败沿用旧快照继续服务；
+#   - 目录从未拉取成功过且路由要求鉴权时按 fail-close 拒绝（503）。
+#
+# IMPORTANT: fail_open 保持 false。
+#   目录不可用时放行等于把入口洞开——任何人都能带着任意字符串进来。
+credential_auth:
+  enabled: true
+  catalog_poll_interval: 5
+  fail_open: false
+
+# 提示词注入检测（P4-4）
+#
+# 说明：
+#   - 检测 chat/completions 请求的 messages[].content 里的注入痕迹
+#     （忽略既有指令、伪造角色、套取系统提示、诱导执行命令等）；
+#   - 检测是「只观察」的：不改写用户输入，不影响业务语义；
+#   - 默认只记录不阻断——检测器对正常技术对话存在误伤可能，
+#     直接阻断会让业务方无法接受；
+#   - 命中时打 WARN 日志（片段已过 PII 脱敏）与
+#     eatc_gateway_injection_detected_total 指标。
+#
+# IMPORTANT: 误伤控制是这类能力能否落地的关键。
+#   规则设计上刻意避开了正常高频表达：
+#   「作为开发者写代码」「发送到 https://...」「帮我优化提示词」
+#   都不会被判定为高风险。
+#
+# block_threshold 置 0.8 可开启阻断（返回 400 + X-Eatc-Injection-Risk 头）。
+# 建议先以只记录模式跑一段时间、看误报率，再决定是否开启阻断。
+injection_guard:
+  enabled: true
+  block_threshold: 0
+  max_scan_bytes: 65536
+
+# 智能体治理与熔断（P4-7）
+#
+# 说明：
+#   - 智能体身份是「声明式」的：调用方在 X-Eatc-Agent 头里声明自己的标识，
+#     网关把它与控制面下发的禁用名单核对，命中即拒绝；
+#   - 禁用名单来自控制面 GET /api/v1/dataplane/agent-blocklist，
+#     令牌与地址复用 telemetry 段；
+#   - 名单只含「已禁用」的智能体，是例外清单而非许可清单：
+#     数据面默认放行，只有出现在名单里的才被拒绝；
+#   - 熔断生效时延 = 一个轮询周期（5 秒），与凭证吊销的时延同源；
+#   - 身份声明与熔断是两个独立开关：即使 enabled=false，
+#     X-Eatc-Agent 声明的身份仍会随用量事件上报到控制面，
+#     落到行为审计流水——「全程日志留痕」不该随熔断开关一起消失。
+#
+# IMPORTANT: fail_open 保持 false。
+#   名单不可用时放行等于把熔断能力洞开——
+#   被禁用的智能体会在控制面故障期间畅通无阻。
+agent_governance:
+  enabled: true
+  blocklist_poll_interval: 5
+  fail_open: false
+
+# 精确键响应缓存（P2-2：成本优化层）
+#
+# 说明：
+#   - 只缓存非流式、确定性参数（temperature<=0、n=1）的 chat/completions；
+#   - 缓存键 = SHA-256(模型 + 归一化请求体)，按消费方哈希隔离（跨租户不共享）；
+#   - 命中直接回放缓存响应（X-Eatc-Cache: HIT），跳过上游推理与额度结算；
+#   - 遥测照常上报：cached_tokens=输入 token、measurement=ESTIMATED（不重复计费）；
+#   - Redis 与额度层共用实例，键前缀 eatc:rc 独立；
+#   - Redis 不可用时自动降级为全量回源（成本优化失效≠业务失效）。
+response_cache:
+  enabled: true
+  redis_addr: "127.0.0.1:6379"
+  redis_db: 0
+  # 缓存有效期：1 小时。语义相同的精确请求在 1 小时内免重复推理。
+  ttl_seconds: 3600
+  # 超过 1MiB 的响应不入缓存（内存保护）。
+  max_body_bytes: 1048576

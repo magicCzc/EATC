@@ -1,0 +1,41 @@
+# 网关配置（限流与熔断验证专用）
+#
+# 用途：tests/verify-guard.ps1 使用本配置启动一个独立网关实例，
+#       通过调低阈值来实测限流与熔断行为，不影响正式配置。
+#
+# 说明：使用独立端口 18090，避免与主实例（18080）冲突。
+
+server:
+  listen: "127.0.0.1:18090"
+  read_timeout: 30s
+  write_timeout: 0s
+  idle_timeout: 120s
+
+upstreams:
+  # 指向一个不存在的端口，用于制造确定性的连接失败，触发熔断。
+  - name: deadupstream
+    target: "http://127.0.0.1:19999"
+    timeout: 5s
+
+routes:
+  - path_prefix: "/v1/"
+    upstream: deadupstream
+    strip_prefix: false
+    auth_required: false
+
+ratelimit:
+  enabled: true
+  # NOTE: 每分钟 2 次、突发 1 次，便于用少量请求即触发限流。
+  default_rpm: 60
+  per_key_rpm: 2
+  burst: 1
+
+circuit_breaker:
+  enabled: true
+  # NOTE: 连续 3 次失败即熔断，配合 30 秒冷却便于观察。
+  failure_threshold: 3
+  cooldown: 30s
+
+metrics:
+  enabled: true
+  path: /metrics

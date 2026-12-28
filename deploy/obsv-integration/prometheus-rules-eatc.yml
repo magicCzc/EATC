@@ -1,0 +1,137 @@
+# EATC 业务规则组
+#
+# 用途：把网关暴露的原始指标加工成 PRD 监控维度直接可用的表达式。
+# PRD 要求的六个维度：上游可用性、错误率、延迟分位、Token 消耗速率、
+# 缓存命中率、并发连接数。
+#
+# 【如何接入本机或企业现有的 Prometheus】
+#   把本文件放进 Prometheus 的 rule_files 目录，例如：
+#     rule_files:
+#       - "<你的规则目录>/*/prometheus-rules-eatc.yml"
+#   规则假设已配置抓取任务 eatc-gateway → 127.0.0.1:18080/metrics。
+#   若你的 Prometheus 在别的机器上，改目标地址即可。
+#
+# 【指标来源】
+#   全部来自自研入口代理的 /metrics 端点（gateway/internal/obsv/metrics.go），
+#   数据均为实测采集，无估算值。
+
+groups:
+  # ── 上游可用性 ──────────────────────────────────────────────
+  - name: eatc.upstream.availability
+    interval: 30s
+    rules:
+      # 上游可用性比例：成功请求 / 总请求。
+      # 说明：熔断期内的 503 也计入分母，因为从调用方视角看确实是失败。
+      - record: eatc:upstream_availability_ratio:5m
+        expr: |
+          sum by (upstream) (
+            rate(eatc_gateway_request_total{status!~"5.."}[5m])
+          )
+          /
+          clamp_min(
+            sum by (upstream) (rate(eatc_gateway_request_total[5m])),
+            0.0000001
+          )
+
+      # 上游错误率：5xx 占比。
+      - record: eatc:upstream_error_ratio:5m
+        expr: |
+          sum by (upstream) (
+            rate(eatc_gateway_request_total{status=~"5.."}[5m])
+          )
+          /
+          clamp_min(
+            sum by (upstream) (rate(eatc_gateway_request_total[5m])),
+            0.0000001
+          )
+
+  # ── 延迟分位 ────────────────────────────────────────────────
+  - name: eatc.latency.quantiles
+    interval: 30s
+    rules:
+      # P95 延迟（按上游与路径）。
+      - record: eatc:request_duration:p95:5m
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (upstream, path, le) (
+              rate(eatc_gateway_request_duration_seconds_bucket[5m])
+            )
+          )
+
+      # P99 延迟。
+      - record: eatc:request_duration:p99:5m
+        expr: |
+          histogram_quantile(
+            0.99,
+            sum by (upstream, path, le) (
+              rate(eatc_gateway_request_duration_seconds_bucket[5m])
+            )
+          )
+
+      # 流式首 token 延迟 P95。
+      - record: eatc:first_token_duration:p95:5m
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (upstream, path, le) (
+              rate(eatc_gateway_first_token_seconds_bucket[5m])
+            )
+          )
+
+  # ── Token 消耗速率 ──────────────────────────────────────────
+  - name: eatc.token.rate
+    interval: 30s
+    rules:
+      # 每秒输入 Token 消耗速率。
+      - record: eatc:token_input_per_second:5m
+        expr: |
+          sum by (upstream, model) (
+            rate(eatc_gateway_token_usage_total{direction="input"}[5m])
+          )
+
+      # 每秒输出 Token 消耗速率。
+      - record: eatc:token_output_per_second:5m
+        expr: |
+          sum by (upstream, model) (
+            rate(eatc_gateway_token_usage_total{direction="output"}[5m])
+          )
+
+      # 缓存命中率：命中缓存的 Token / 输入 Token。
+      # 说明：分母用 clamp_min 兜底，避免无流量时除零产生 NaN。
+      - record: eatc:cache_hit_ratio:5m
+        expr: |
+          sum by (upstream, model) (
+            rate(eatc_gateway_token_usage_total{direction="cached"}[5m])
+          )
+          /
+          clamp_min(
+            sum by (upstream, model) (
+              rate(eatc_gateway_token_usage_total{direction="input"}[5m])
+            ),
+            0.0000001
+          )
+
+  # ── 并发连接数 ──────────────────────────────────────────────
+  - name: eatc.concurrency
+    interval: 30s
+    rules:
+      # 各上游在途请求数（并发连接数）。
+      - record: eatc:in_flight_requests
+        expr: eatc_gateway_in_flight_requests
+
+      # 在途请求数峰值（取 5 分钟内的最大值）。
+      - record: eatc:in_flight_requests_max:5m
+        expr: max_over_time(eatc_gateway_in_flight_requests[5m])
+
+  # ── 流量治理 ────────────────────────────────────────────────
+  - name: eatc.traffic.governance
+    interval: 30s
+    rules:
+      # 限流拒绝速率。
+      - record: eatc:rate_limited_per_second:5m
+        expr: sum by (upstream) (rate(eatc_gateway_rate_limited_total[5m]))
+
+      # 熔断触发速率。
+      - record: eatc:circuit_open_per_second:5m
+        expr: sum by (upstream) (rate(eatc_gateway_circuit_open_total[5m]))
