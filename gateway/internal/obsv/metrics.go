@@ -60,6 +60,19 @@ type Metrics struct {
 	agentBlocked *prometheus.CounterVec
 	// circuitOpen 统计熔断触发的次数。
 	circuitOpen *prometheus.CounterVec
+	// retryTotal 统计重试次数。
+	//
+	// NOTE: 这是「重试能力是否真实生效」的可观测证据——
+	// 数值持续大于 0 说明上游确实在发生瞬时故障，
+	// 网关正在靠重试把失败请求救回来。
+	//
+	// WHY 需要独立指标：
+	//	重试与降级在请求总数上体现不出来（最终都是一次请求成功），
+	//	但两者的成本与风险完全不同——
+	//	重试是「同一个上游多花一次调用」，
+	//	降级是「换一个上游重新路由」。
+	//	混在一个指标里，运维无法判断上游质量。
+	retryTotal *prometheus.CounterVec
 	// tokenUsage 统计 Token 消耗量。
 	//
 	// NOTE: direction 标签区分输入/输出，用 prometheus rate() 即可算出消耗速率。
@@ -157,6 +170,13 @@ func New() *Metrics {
 			prometheus.CounterOpts{
 				Name: "eatc_gateway_circuit_open_total",
 				Help: "熔断器打开的累计次数",
+			},
+			[]string{"upstream"},
+		),
+		retryTotal: prometheus.NewCounterVec(
+			prometheus.CounterOpts{
+				Name: "eatc_gateway_retry_total",
+				Help: "上游重试的累计次数（同一上游再次尝试）",
 			},
 			[]string{"upstream"},
 		),
@@ -387,6 +407,20 @@ func (m *Metrics) IncAgentBlocked(upstream, reason string) {
 // - upstream: [string] 上游名称
 func (m *Metrics) IncCircuitOpen(upstream string) {
 	m.circuitOpen.WithLabelValues(upstream).Inc()
+}
+
+// IncRetry 记录一次上游重试。
+//
+// 参数说明：
+// - upstream: [string] 上游名称
+//
+// 说明：
+//
+//	重试意味着同一个上游被真实调用了多次，
+//	上游消耗与网关账目之间存在放大关系，
+//	这个指标是判断「重试是否值得」的量化依据。
+func (m *Metrics) IncRetry(upstream string) {
+	m.retryTotal.WithLabelValues(upstream).Inc()
 }
 
 // IncQuotaExceeded 记录一次因额度不足被拒绝的请求。

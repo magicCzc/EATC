@@ -23,6 +23,7 @@ package proxy
 //     换个上游重试没有意义，只会放大错误。
 
 import (
+	"context"
 	"net/http"
 	"time"
 
@@ -78,6 +79,9 @@ type attemptOutcome struct {
 //
 //	熔断器检查在尝试之前：已熔断的上游直接跳过，
 //	不在它身上浪费一次连接与额度预占。
+//
+//	熔断记账在尝试之后（见函数末尾），
+//	保证「每一次真实的上游调用失败都入账一次」。
 func (h *Handler) attemptForward(
 	r *http.Request,
 	w http.ResponseWriter,
@@ -117,7 +121,6 @@ func (h *Handler) attemptForward(
 				"所有上游当前均不可用", ids.RequestID),
 		}
 	}
-
 	// 并发上限检查：超过上游的同时在途上限就跳过本次尝试。
 	//
 	// WHY: 限流管的是「一段时间内发多少」，
@@ -186,6 +189,28 @@ func (h *Handler) attemptForward(
 
 	status := recorder.status
 	usage := extractUsage(uw.tail)
+
+	// 熔断记账：本次尝试的结果计入该上游的熔断状态。
+	//
+	// WHY 放在这里而不是转发循环外：
+	//   熔断器统计的是「上游连续失败多少次」，
+	//   每一次真实打向上游的调用都算一次。
+	//   放在循环外只记最后一次会让阈值被放大：
+	//     - 降级链上前面候选的失败从未入账，
+	//       该上游的失败计数永远是 0，永远不会熔断；
+	//     - 重试链上 N 次失败只记 1 次，
+	//       实际阈值被放大成「N × 配置阈值」。
+	//
+	// IMPORTANT: 用背景上下文而不是 r.Context()：
+	//   客户端可能在响应写完前断开（ctx 已取消），
+	//   带着取消的 ctx 记账会丢掉这次真实的失败，
+	//   熔断器的打开时刻被推迟。
+	//
+	// NOTE: 熔断跳过与并发满跳过的两个分支是提前 return，
+	//   走不到这里——它们压根没访问上游，不能计入失败计数。
+	if brk.record(context.Background(), isFailureStatus(status)) {
+		h.metrics.IncCircuitOpen(cand.Name)
+	}
 
 	// 判定本次尝试是否失败（可降级）。
 	//

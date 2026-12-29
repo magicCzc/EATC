@@ -34,6 +34,15 @@ type Config struct {
 	// 装配成候选链下发，网关按「优先级分组 + 组内加权随机 + 失败降级」
 	// 执行真正的模型路由。端点与令牌复用 telemetry 段。
 	RouteRules RouteRulesConfig `yaml:"route_rules"`
+	// Retry 是重试与退避配置。
+	//
+	// 说明：
+	//
+	//	重试（同一上游再试一次）与降级（换上游）是两个独立维度：
+	//	降级不需要等（换的是另一套资源），重试必须等
+	//	（故障上游需要时间恢复，立刻重试大概率还是失败）。
+	//	默认关闭，行为与未引入本能力完全一致。
+	Retry RetryConfig `yaml:"retry"`
 	// CredentialAuth 是入口凭证强制校验配置（P4-2）。
 	//
 	// 说明：凭证目录（生效凭证的哈希清单）由控制面下发，
@@ -317,6 +326,59 @@ type RouteRulesConfig struct {
 	FallbackEnabled bool `yaml:"fallback_enabled"`
 }
 
+// RetryConfig 是重试与退避配置。
+//
+// 说明：
+//
+//	「重试」= 同一个上游再试一次；
+//	「降级」= 换到候选链的下一个上游（由 route_rules.fallback_enabled 控制）。
+//	两者独立：重试解决瞬时故障（连接重置、502/503），
+//	降级解决上游不可用（配额耗尽、区域故障）。
+type RetryConfig struct {
+	// Enabled 为总开关。关闭时网关不做任何重试。
+	//
+	// 说明：默认关闭。开启前应确认上游能承受重试带来的额外调用，
+	// 且业务侧的超时预算留有余量。
+	Enabled bool `yaml:"enabled"`
+	// MaxAttempts 是单个上游的最大尝试次数（含首次）。
+	//
+	// 说明：1 表示只试一次不重试；3 表示首次 + 最多 2 次重试。
+	// 每次重试都会产生一次真实的上游调用与真实的上游消耗。
+	MaxAttempts int `yaml:"max_attempts"`
+	// InitialBackoff 是第一次重试前的等待时长。
+	//
+	// 说明：典型取值 100ms~500ms。太短等于没退避，
+	// 太长会明显拉高请求总时长。
+	InitialBackoff time.Duration `yaml:"initial_backoff"`
+	// MaxBackoff 是单次退避的时长上限。
+	//
+	// 说明：指数退避必须封顶，否则重试次数一多，
+	// 单次等待就能到分钟级。
+	MaxBackoff time.Duration `yaml:"max_backoff"`
+	// Multiplier 是退避的指数倍数。
+	//
+	// 说明：2 表示 100ms → 200ms → 400ms。
+	// 1 表示固定间隔（不做指数增长）。
+	Multiplier float64 `yaml:"multiplier"`
+	// JitterRatio 是抖动比例，取值范围 [0,1]。
+	//
+	// 说明：抖动把同一波并发请求的重试时刻散开，
+	// 避免上游刚恢复就被集体重试再次打挂（惊群效应）。
+	// 0 表示不抖动，0.5 表示在基准值的 ±50% 区间内随机。
+	JitterRatio float64 `yaml:"jitter_ratio"`
+	// TotalBudget 是单次请求所有退避的总时长上限。
+	//
+	// 说明：「候选数 × 重试次数 × 退避时长」是乘法关系，
+	// 不封顶时能把一个请求拖到几十秒。0 表示不限制。
+	TotalBudget time.Duration `yaml:"total_budget"`
+	// RetryableStatus 是可重试的 HTTP 状态码列表。
+	//
+	// 说明：只重试「瞬时故障」，不重试「确定性错误」。
+	// 4xx 是调用方的问题（换上游重试也一样错），501 是上游不支持该能力，
+	// 重试一万次也没用。默认只含 502/503/504。
+	RetryableStatus []int `yaml:"retryable_status"`
+}
+
 // CredentialAuthConfig 是入口凭证强制校验配置。
 type CredentialAuthConfig struct {
 	// Enabled 为总开关。关闭时网关只按身份分桶，不校验凭证真伪。
@@ -512,6 +574,16 @@ func Default() *Config {
 			RulesPollInterval: 5,
 			FallbackEnabled:   true,
 		},
+		Retry: RetryConfig{
+			Enabled:         false,
+			MaxAttempts:     2,
+			InitialBackoff:  100 * time.Millisecond,
+			MaxBackoff:      2 * time.Second,
+			Multiplier:      2,
+			JitterRatio:     0.5,
+			TotalBudget:     5 * time.Second,
+			RetryableStatus: []int{502, 503, 504},
+		},
 		CredentialAuth: CredentialAuthConfig{
 			Enabled:             false,
 			CatalogPollInterval: 5,
@@ -676,6 +748,20 @@ func (c *Config) Validate() error {
 	if c.CircuitBreaker.Shared {
 		if c.CircuitBreaker.RedisAddr == "" {
 			return fmt.Errorf("circuit_breaker.shared 为 true 时 redis_addr 不能为空")
+		}
+	}
+
+	// 重试配置校验：启用后必须有可重试的状态码，否则重试永远不触发。
+	//
+	// WHY 报配置错误而不是静默忽略：
+	//	用户配了重试却发现行为没变，会以为是代码有 bug，
+	//	实际是配置项写错了（比如把 503 写成了 5030）。
+	if c.Retry.Enabled {
+		if len(c.Retry.RetryableStatus) == 0 {
+			return fmt.Errorf("retry.enabled 为 true 时 retryable_status 不能为空")
+		}
+		if c.Retry.MaxAttempts < 2 {
+			return fmt.Errorf("retry.enabled 为 true 时 max_attempts 至少为 2")
 		}
 	}
 	return nil

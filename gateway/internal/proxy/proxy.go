@@ -52,6 +52,15 @@ type Handler struct {
 	limiters *keyedLimiter
 	// breakers 是按上游名称维护的熔断器集合。
 	breakers *breakerSet
+	// retryPolicy 是重试与退避策略。
+	//
+	// 说明：
+	//
+	//	重试（同一上游再试一次）与降级（换上游）是两个独立维度：
+	//	重试解决瞬时故障（连接重置、502/503），
+	//	降级解决上游不可用（配额耗尽、区域故障）。
+	//	策略关闭时 canRetry 恒返回 false，行为与未引入本能力完全一致。
+	retryPolicy *retryPolicy
 	// inflight 是按上游名称维护的并发限流器。
 	//
 	// 说明：
@@ -128,6 +137,8 @@ func NewHandler(
 		reporter:  reporter,
 		tpmlimit:  tpmlimiter,
 		respcache: cache,
+		// 重试策略：配置非法时自动收敛为安全取值，不会让网关起不来。
+		retryPolicy: newRetryPolicy(cfg.Retry),
 	}
 
 	// 并发限流器：按上游维度限制同时在途的请求数。
@@ -880,29 +891,101 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	//
 	// 每次尝试产出一个 attemptOutcome，最终用「最后一次尝试」的结果
 	// 做指标、结算与遥测——失败降级时，业务方只看到最终结果。
+	//
+	// 两层结构：
+	//   - 外层：候选链（降级，换上游）；
+	//   - 内层：同一候选内的重试（退避后重试同一个上游）。
+	//
+	// attemptSeq 是跨两层的全局尝试序号，遥测的 attempt_id 依赖它唯一——
+	// 若重试与降级共用候选序号，重试产生的失败记录会与降级记录撞 ID，
+	// usage_records 按 attempt_id 幂等，后一条会被静默丢弃，
+	// 链路上就看不出「这个请求重试过几次」。
 	var outcome attemptOutcome
+	// attemptSeq 是全局尝试序号（从 1 开始）。
+	attemptSeq := 0
+	// backoffSpent 是本请求已累计的退避时长，用于退避总预算控制。
+	var backoffSpent time.Duration
 	for idx, cand := range candidates {
-		// 每次尝试前重建请求体。
+		// 同一候选内的重试循环。
 		//
-		// WHY: ReverseProxy 转发时会把请求体读完并关闭，
-		//   第一次尝试之后请求体已被读空，
-		//   第二次尝试发出去的是「Content-Length 声称有内容、
-		//   实际 body 为空」的畸形请求，上游必然返回 400/502。
-		//
-		// IMPORTANT: 请求体不可重放时只发首跳（下面 break），
-		//   绝不能把残缺请求体发给下一个上游——
-		//   上游会把「内容缺失」误判成「参数错误」，排障方向被带偏。
-		if idx > 0 {
-			if !snapshot.replayable {
-				h.log.Warn("请求体不可重放，终止降级重试",
-					"request_id", requestID,
-					"model", scope.model,
-					"failed_upstream", cand.Name)
+		// WHY 内层循环而不是把重试塞进 attemptForward：
+		//   attemptForward 负责「一次尝试」，
+		//   重试是「多次尝试的编排」，
+		//   两者混在一起会让熔断跳过、并发跳过等提前返回分支
+		//   也被卷进重试逻辑，语义会变得难以推理。
+		for attemptIdx := 0; ; attemptIdx++ {
+			// 每次尝试前重建请求体。
+			//
+			// WHY: ReverseProxy 转发时会把请求体读完并关闭，
+			//   第一次尝试之后请求体已被读空，
+			//   第二次尝试发出去的是「Content-Length 声称有内容、
+			//   实际 body 为空」的畸形请求，上游必然返回 400/502。
+			//
+			// IMPORTANT: 请求体不可重放时只发首跳（下面 break），
+			//   绝不能把残缺请求体发给下一个上游——
+			//   上游会把「内容缺失」误判成「参数错误」，排障方向被带偏。
+			if attemptSeq > 0 {
+				if !snapshot.replayable {
+					h.log.Warn("请求体不可重放，终止降级重试",
+						"request_id", requestID,
+						"model", scope.model,
+						"failed_upstream", cand.Name)
+					break
+				}
+				snapshot.restore(r)
+			}
+			attemptSeq++
+			outcome = h.attemptForward(r, w, cand, ids, scope, attemptSeq-1)
+			if !outcome.failed {
 				break
 			}
-			snapshot.restore(r)
+
+			// 是否应该重试同一个上游？
+			//
+			// WHY 重试与降级要分开判定：
+			//   重试是「同一个上游可能只是瞬时故障」，
+			//   降级是「这个上游不行，换一个」——
+			//   两者都失败时，先试完本上游的重试次数，
+			//   再降级到下一个候选，
+			//   这样瞬时故障不会白白浪费掉换上游的机会。
+			if !h.retryPolicy.canRetry(outcome, attemptIdx) {
+				break
+			}
+
+			// 退避等待。
+			//
+			// IMPORTANT: 等待期间必须丢弃本次的暂存响应，
+			//   否则重试成功后客户端会先收到 5xx 错误体、
+			//   再收到成功响应，两段内容交织。
+			delay, ok := h.retryPolicy.waitBeforeRetry(
+				r.Context(), attemptIdx, backoffSpent)
+			if !ok {
+				break
+			}
+			backoffSpent += delay
+
+			if outcome.deferred != nil {
+				outcome.deferred.discard()
+			}
+
+			h.metrics.IncRetry(cand.Name)
+			h.log.Warn("上游尝试失败，退避后重试",
+				"request_id", requestID,
+				"upstream", cand.Name,
+				"status", outcome.status,
+				"attempt", attemptIdx+1,
+				"backoff_ms", delay.Milliseconds())
+
+			// 失败尝试逐条上报（P6-4 Fallback 链路可视化）。
+			//
+			// IMPORTANT: 中间失败的尝试也必须留痕——
+			// 只有最终事件的话，链路上只剩「最后一次」，
+			// 第 1 次挂在哪、挂在什么状态码这些证据就丢了。
+			// 失败尝试没有真实 Token 用量（它没消耗模型能力），
+			// 标记 UNKNOWN 且 Token 置零。
+			// usage_records 按 attempt_id 幂等，重复上报不会重复累计。
+			h.reportFailedAttempt(base, ids, scope, cand, attemptSeq, outcome.status)
 		}
-		outcome = h.attemptForward(r, w, cand, ids, scope, idx)
 		if !outcome.failed {
 			break
 		}
@@ -940,28 +1023,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"next_upstream", candidates[idx+1].Name)
 
 		// 失败尝试逐条上报（P6-4 Fallback 链路可视化）。
-		//
-		// IMPORTANT: 中间失败的尝试也必须留痕——只有最终事件的话，
-		// 链路上只剩「最后一次」，第 1 次挂在哪、挂在什么状态码
-		// 这些降级证据就丢了。失败尝试没有真实 Token 用量
-		//（它没消耗模型能力），标记 UNKNOWN 且 Token 置零。
-		// usage_records 按 attempt_id 幂等，重复上报不会重复累计。
-		if h.reporter != nil {
-			failEvt := base
-			failEvt.AttemptID = ids.RequestID + "-a" + itoa(int64(idx+1))
-			failEvt.Model = scope.model
-			failEvt.Provider = ""
-			failEvt.Deployment = cand.Name
-			failEvt.AttemptCount = idx + 1
-			failEvt.Status = telemetry.StatusFailed
-			failEvt.HTTPStatus = outcome.status
-			failEvt.ErrorCode = "upstream_failed"
-			failEvt.MeasurementType = telemetry.MeasurementUnknown
-			failEvt.InputTokens = 0
-			failEvt.OutputTokens = 0
-			failEvt.CachedTokens = 0
-			h.reporter.Report(failEvt)
-		}
+		h.reportFailedAttempt(base, ids, scope, cand, attemptSeq, outcome.status)
 	}
 
 	// 6.2 把最后一次尝试的暂存响应交付给客户端。
@@ -978,25 +1040,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 7. 记录结果并更新熔断器状态。
+	//
+	// NOTE: 熔断记账已在 attemptForward 内逐次完成
+	// （每次真实的上游调用失败都入账一次），
+	// 这里不再重复记账——重复记账会把失败计数放大一倍。
 	latency := time.Since(start)
 	status := outcome.status
 	finalUpstream := outcome.upstreamName
 	h.metrics.Observe(finalUpstream, r.URL.Path, status, latency)
-	// IMPORTANT: 因熔断被跳过的尝试不计入熔断器失败计数。
-	// 上游压根没被访问过，把它算成失败会让熔断器自己把自己按死，
-	// 且在持续流量下冷却期被不断刷新，熔断永远打不开。
-	if !outcome.skipped {
-		// 熔断次数只在状态真正跃迁到 open 时计一次，
-		// 不在候选链统计循环里计——那是请求数不是熔断次数。
-		//
-		// NOTE: 用背景上下文而不是 r.Context()：
-		//   此刻响应已写完，客户端可能已断开（ctx 已取消），
-		//   若带着取消的 ctx 记账，这次真实失败会丢失，
-		//   故障上游的熔断打开时刻被推迟。
-		if outcome.breaker.record(context.Background(), isFailureStatus(status)) {
-			h.metrics.IncCircuitOpen(finalUpstream)
-		}
-	}
 
 	// 8. 记录 Token 用量与首 token 延迟。
 	// IMPORTANT: 只用上游返回的真实 usage，绝不用估算值填充。
@@ -1119,6 +1170,56 @@ func (h *Handler) newBaseEvent(ids RequestIDs, traceID string, start time.Time) 
 		AttemptCount: 1,
 		OccurredAt:   start,
 	}
+}
+
+// reportFailedAttempt 上报一次失败的上游尝试。
+//
+// 参数说明：
+//   - base: [telemetry.Event] 事件基线
+//   - ids: [RequestIDs] 请求标识集合
+//   - scope: [*requestScope] 请求作用域
+//   - cand: [config.UpstreamConfig] 失败的上游配置
+//   - attemptSeq: [int] 全局尝试序号（从 1 开始）
+//   - status: [int] 本次尝试的 HTTP 状态码
+//
+// 说明：
+//
+//	重试与降级产生的失败尝试都要逐条留痕：
+//	只有最终事件的话，链路上只剩「最后一次」，
+//	「重试了几次」「每次挂在哪」这些排障证据就丢了。
+//
+//	失败尝试没有真实 Token 用量（它没成功消耗模型能力），
+//	标记 UNKNOWN 且 Token 置零——绝不用估算值冒充真实用量。
+//
+//	attempt_id 由全局尝试序号生成：
+//	usage_records 按 attempt_id 幂等，
+//	序号必须跨「重试 + 降级」全局唯一，
+//	否则后一条失败记录会被静默丢弃。
+func (h *Handler) reportFailedAttempt(
+	base telemetry.Event,
+	ids RequestIDs,
+	scope *requestScope,
+	cand config.UpstreamConfig,
+	attemptSeq int,
+	status int,
+) {
+	if h.reporter == nil {
+		return
+	}
+	failEvt := base
+	failEvt.AttemptID = ids.RequestID + "-a" + itoa(int64(attemptSeq))
+	failEvt.Model = scope.model
+	failEvt.Provider = ""
+	failEvt.Deployment = cand.Name
+	failEvt.AttemptCount = attemptSeq
+	failEvt.Status = telemetry.StatusFailed
+	failEvt.HTTPStatus = status
+	failEvt.ErrorCode = "upstream_failed"
+	failEvt.MeasurementType = telemetry.MeasurementUnknown
+	failEvt.InputTokens = 0
+	failEvt.OutputTokens = 0
+	failEvt.CachedTokens = 0
+	h.reporter.Report(failEvt)
 }
 
 // emitRejected 上报一条被网关拒绝的请求事件。
