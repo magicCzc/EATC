@@ -175,6 +175,23 @@ type CircuitBreakerConfig struct {
 	//	避免用一个还没恢复的上游去承接全量流量——那会把刚要恢复的上游再打死。
 	//	0 表示用默认 1 个（最保守，只放一个探测）。
 	HalfOpenMaxProbes int `yaml:"half_open_max_probes"`
+	// Shared 决定熔断状态是否跨副本共享。
+	//
+	// 说明：
+	//
+	//	本地熔断器的状态在进程内存里，多副本部署时每个副本各数各的失败，
+	//	实际阈值被放大成「副本数 × 配置阈值」。
+	//	启用后状态存进 Redis（Lua 脚本原子执行），所有副本数同一本账。
+	//	Redis 不可用时运行期按 fail-open 放行（保护失效但业务不受影响）。
+	Shared bool `yaml:"shared"`
+	// RedisAddr 是共享熔断状态的 Redis 地址，多个用逗号分隔。
+	RedisAddr string `yaml:"redis_addr"`
+	// RedisPassword 是 Redis 认证密码。
+	RedisPassword string `yaml:"redis_password"`
+	// RedisDB 是 Redis 数据库编号。
+	RedisDB int `yaml:"redis_db"`
+	// KeyPrefix 是状态 key 前缀，与其他系统隔离。
+	KeyPrefix string `yaml:"key_prefix"`
 }
 
 // MetricsConfig 是指标暴露配置。
@@ -456,6 +473,9 @@ func Default() *Config {
 			FailureThreshold:  5,
 			Cooldown:          30 * time.Second,
 			HalfOpenMaxProbes: 1,
+			Shared:            false,
+			RedisAddr:         "127.0.0.1:6379",
+			KeyPrefix:         "eatc:cb",
 		},
 		Metrics: MetricsConfig{
 			Enabled: true,
@@ -649,6 +669,13 @@ func (c *Config) Validate() error {
 	if c.ResponseCache.Enabled {
 		if c.ResponseCache.RedisAddr == "" {
 			return fmt.Errorf("response_cache.enabled 为 true 时 redis_addr 不能为空")
+		}
+	}
+
+	// 共享熔断器校验：启用共享必须给出 Redis 地址。
+	if c.CircuitBreaker.Shared {
+		if c.CircuitBreaker.RedisAddr == "" {
+			return fmt.Errorf("circuit_breaker.shared 为 true 时 redis_addr 不能为空")
 		}
 	}
 	return nil

@@ -14,11 +14,15 @@ package proxy
 //	大概率再次打挂并重新熔断，形成反复抖动。
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	"github.com/magicCzc/EATC/gateway/internal/config"
 )
+
+// testCtx 是熔断器测试共用的背景上下文。
+var testCtx = context.Background()
 
 // newTestBreaker 创建一个熔断器实例。
 //
@@ -44,10 +48,10 @@ func TestBreakerDisabledNeverOpens(t *testing.T) {
 
 	// 连续失败远超阈值。
 	for i := 0; i < 10; i++ {
-		b.record(true)
+		b.record(testCtx, true)
 	}
 
-	if b.isOpen() {
+	if b.isOpen(testCtx) {
 		t.Errorf("开关关闭时不应熔断")
 	}
 	if b.failures != 0 {
@@ -59,14 +63,14 @@ func TestBreakerDisabledNeverOpens(t *testing.T) {
 func TestBreakerEnabledOpensAfterThreshold(t *testing.T) {
 	b := newTestBreaker(true)
 
-	b.record(true)
-	b.record(true)
-	if b.isOpen() {
+	b.record(testCtx, true)
+	b.record(testCtx, true)
+	if b.isOpen(testCtx) {
 		t.Errorf("未达阈值不应熔断")
 	}
 
-	b.record(true)
-	if !b.isOpen() {
+	b.record(testCtx, true)
+	if !b.isOpen(testCtx) {
 		t.Errorf("达到阈值应熔断")
 	}
 }
@@ -88,9 +92,9 @@ func TestBreakerDisabledCanBeToggled(t *testing.T) {
 
 	b := set.get("upstream-a", disabled)
 	for i := 0; i < 5; i++ {
-		b.record(true)
+		b.record(testCtx, true)
 	}
-	if b.isOpen() {
+	if b.isOpen(testCtx) {
 		t.Errorf("开关关闭时不应熔断")
 	}
 
@@ -98,9 +102,9 @@ func TestBreakerDisabledCanBeToggled(t *testing.T) {
 	enabled := disabled
 	enabled.Enabled = true
 	b = set.get("upstream-a", enabled)
-	b.record(true)
-	b.record(true)
-	if !b.isOpen() {
+	b.record(testCtx, true)
+	b.record(testCtx, true)
+	if !b.isOpen(testCtx) {
 		t.Errorf("开关打开后应熔断")
 	}
 }
@@ -111,14 +115,14 @@ func TestBreakerCooldownReleases(t *testing.T) {
 	b.cfg.Cooldown = 10 * time.Millisecond
 
 	for i := 0; i < 3; i++ {
-		b.record(true)
+		b.record(testCtx, true)
 	}
-	if !b.isOpen() {
+	if !b.isOpen(testCtx) {
 		t.Fatalf("达到阈值应熔断")
 	}
 
 	time.Sleep(20 * time.Millisecond)
-	if b.isOpen() {
+	if b.isOpen(testCtx) {
 		t.Errorf("冷却结束后应自动放行")
 	}
 }
@@ -136,23 +140,23 @@ func TestBreakerHalfOpenLimitsProbes(t *testing.T) {
 	b.cfg.HalfOpenMaxProbes = 2
 
 	for i := 0; i < 3; i++ {
-		b.record(true)
+		b.record(testCtx, true)
 	}
-	if !b.isOpen() {
+	if !b.isOpen(testCtx) {
 		t.Fatalf("达到阈值应熔断")
 	}
 
 	time.Sleep(20 * time.Millisecond)
 
 	// 前两个探测请求应放行。
-	if !b.tryAcquire() {
+	if !b.tryAcquire(testCtx) {
 		t.Errorf("半开期第一个探测请求应放行")
 	}
-	if !b.tryAcquire() {
+	if !b.tryAcquire(testCtx) {
 		t.Errorf("半开期第二个探测请求应放行")
 	}
 	// 第三个超出名额，应拒绝。
-	if b.tryAcquire() {
+	if b.tryAcquire(testCtx) {
 		t.Errorf("半开期探测名额用尽后应拒绝")
 	}
 }
@@ -171,19 +175,19 @@ func TestBreakerIsOpenDoesNotConsumeProbe(t *testing.T) {
 	b.cfg.HalfOpenMaxProbes = 1
 
 	for i := 0; i < 3; i++ {
-		b.record(true)
+		b.record(testCtx, true)
 	}
 	time.Sleep(20 * time.Millisecond)
 
 	// 模拟候选链统计：多次询问状态。
 	for i := 0; i < 5; i++ {
-		if b.isOpen() {
+		if b.isOpen(testCtx) {
 			t.Fatalf("冷却结束后不应判定为熔断")
 		}
 	}
 
 	// 名额必须还在。
-	if !b.tryAcquire() {
+	if !b.tryAcquire(testCtx) {
 		t.Errorf("状态查询不应消耗探测名额")
 	}
 }
@@ -194,17 +198,17 @@ func TestBreakerHalfOpenProbeSuccessCloses(t *testing.T) {
 	b.cfg.Cooldown = 10 * time.Millisecond
 
 	for i := 0; i < 3; i++ {
-		b.record(true)
+		b.record(testCtx, true)
 	}
 	time.Sleep(20 * time.Millisecond)
 
-	if !b.tryAcquire() {
+	if !b.tryAcquire(testCtx) {
 		t.Fatalf("半开期应放行探测请求")
 	}
 	// 探测成功。
-	b.record(false)
+	b.record(testCtx, false)
 
-	if b.isOpen() {
+	if b.isOpen(testCtx) {
 		t.Errorf("探测成功后应回到 closed 态")
 	}
 	if b.currentState() != stateClosed {
@@ -223,17 +227,17 @@ func TestBreakerHalfOpenProbeFailureReopens(t *testing.T) {
 	b.cfg.Cooldown = 10 * time.Millisecond
 
 	for i := 0; i < 3; i++ {
-		b.record(true)
+		b.record(testCtx, true)
 	}
 	time.Sleep(20 * time.Millisecond)
 
-	if !b.tryAcquire() {
+	if !b.tryAcquire(testCtx) {
 		t.Fatalf("半开期应放行探测请求")
 	}
 	// 探测失败。
-	b.record(true)
+	b.record(testCtx, true)
 
-	if !b.isOpen() {
+	if !b.isOpen(testCtx) {
 		t.Errorf("探测失败后应重新熔断")
 	}
 	if b.currentState() != stateOpen {
@@ -253,18 +257,18 @@ func TestBreakerHalfOpenProbeFailureResetsCooldown(t *testing.T) {
 	b.cfg.Cooldown = 100 * time.Millisecond
 
 	for i := 0; i < 3; i++ {
-		b.record(true)
+		b.record(testCtx, true)
 	}
 	time.Sleep(120 * time.Millisecond)
 
-	if !b.tryAcquire() {
+	if !b.tryAcquire(testCtx) {
 		t.Fatalf("半开期应放行探测请求")
 	}
-	b.record(true)
+	b.record(testCtx, true)
 
 	// 探测失败后冷却应重新计时：刚过 120ms，
 	// 若不重置，此时仍处于冷却中（isOpen 应为 true）。
-	if !b.isOpen() {
+	if !b.isOpen(testCtx) {
 		t.Errorf("探测失败后应重新进入冷却期")
 	}
 }
@@ -279,18 +283,18 @@ func TestBreakerRecordReportsTransition(t *testing.T) {
 	b := newTestBreaker(true)
 
 	// 未达阈值时不产生跃迁信号。
-	if b.record(true) {
+	if b.record(testCtx, true) {
 		t.Errorf("未达阈值不应报告熔断跃迁")
 	}
-	if b.record(true) {
+	if b.record(testCtx, true) {
 		t.Errorf("未达阈值不应报告熔断跃迁")
 	}
 	// 达到阈值时报告一次。
-	if !b.record(true) {
+	if !b.record(testCtx, true) {
 		t.Errorf("达到阈值应报告熔断跃迁")
 	}
 	// 已熔断后继续失败不重复报告。
-	if b.record(true) {
+	if b.record(testCtx, true) {
 		t.Errorf("已熔断后不应重复报告跃迁")
 	}
 }
@@ -307,23 +311,23 @@ func TestBreakerSkippedAttemptDoesNotRefreshCooldown(t *testing.T) {
 	b.cfg.Cooldown = 50 * time.Millisecond
 
 	for i := 0; i < 3; i++ {
-		b.record(true)
+		b.record(testCtx, true)
 	}
-	if !b.isOpen() {
+	if !b.isOpen(testCtx) {
 		t.Fatalf("达到阈值应熔断")
 	}
 	openedAt := b.openedAt
 
 	// 模拟持续流量下的跳过（open 态下的失败记录）。
 	time.Sleep(10 * time.Millisecond)
-	b.record(true)
+	b.record(testCtx, true)
 
 	if !b.openedAt.Equal(openedAt) {
 		t.Errorf("熔断期间的失败记录不应刷新冷却计时")
 	}
 
 	// 冷却结束前仍应熔断。
-	if !b.isOpen() {
+	if !b.isOpen(testCtx) {
 		t.Errorf("冷却未结束前应保持熔断")
 	}
 }
@@ -338,7 +342,7 @@ func TestBreakerSetStates(t *testing.T) {
 	}
 
 	b := set.get("upstream-a", cfg)
-	b.record(true)
+	b.record(testCtx, true)
 
 	states := set.states()
 	if states["upstream-a"] != stateOpen {

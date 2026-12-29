@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"sync"
 	"time"
 
@@ -33,6 +34,26 @@ func (s breakerState) String() string {
 	default:
 		return "closed"
 	}
+}
+
+// circuitBreaker 是熔断器的统一抽象。
+//
+// 说明：
+//
+//	本地熔断器（状态在进程内存）与共享熔断器（状态在 Redis，
+//	多副本共用一份）都实现本接口，调用方无须关心背后是哪种实现。
+//	切换实现由 breakerSet.get 完成，热路径代码零感知。
+//
+//	为什么所有方法都带 ctx：共享实现每一步都是 Redis 网络往返，
+//	需要携带请求上下文（超时/取消）；本地实现用不上 ctx，
+//	参数写成 _ 占位——方法实现了接口，unparam 不会误报。
+type circuitBreaker interface {
+	// isOpen 只做状态判断，不占用半开探测名额（候选链统计用）。
+	isOpen(ctx context.Context) bool
+	// tryAcquire 占用一个半开探测名额，决定能否真正发往上游。
+	tryAcquire(ctx context.Context) bool
+	// record 记录调用结果，返回是否触发了「熔断打开」跃迁。
+	record(ctx context.Context, failed bool) bool
 }
 
 // breaker 是单个上游的熔断器。
@@ -71,7 +92,7 @@ type breaker struct {
 //	大概率再次打挂并重新熔断，形成反复抖动。
 //	真三态的做法是：半开期只放行少量探测请求，
 //	探测成功说明上游已恢复，探测失败说明还没好，继续熔断。
-func (b *breaker) isOpen() bool {
+func (b *breaker) isOpen(_ context.Context) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -118,7 +139,7 @@ func (b *breaker) isOpen() bool {
 //	closed 态直接放行；open 态直接拒绝；
 //	half_open 态在名额未满时占用一个并放行，名额满则拒绝——
 //	不给正在恢复的上游加压。
-func (b *breaker) tryAcquire() bool {
+func (b *breaker) tryAcquire(_ context.Context) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -190,7 +211,7 @@ func (b *breaker) maxProbes() int {
 //	IMPORTANT: 「因熔断已开而被跳过」不算失败，
 //	调用方不应为这种请求调用本方法——
 //	上游压根没被访问过，把它计成失败会让熔断器自己把自己按死。
-func (b *breaker) record(failed bool) bool {
+func (b *breaker) record(_ context.Context, failed bool) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -257,11 +278,22 @@ func (b *breaker) currentState() breakerState {
 }
 
 // breakerSet 按上游名称维护熔断器集合。
+//
+// 说明：
+//
+//	默认工作在本地模式（每个上游一个进程内 breaker）；
+//	注入共享熔断器后切换为共享模式——所有上游共用一个
+//	Redis 后端，状态按「上游名」在 hash 字段里隔离。
 type breakerSet struct {
-	// mu 保护 breakers 映射。
+	// mu 保护 breakers 与 shared 两个映射。
 	mu sync.Mutex
-	// breakers 存储各上游的熔断器。
+	// breakers 存储各上游的本地熔断器。
 	breakers map[string]*breaker
+	// shared 是跨副本共享熔断器，nil 表示本地模式。
+	shared *sharedBreaker
+	// sharedBindings 缓存共享模式下各上游的绑定适配器，
+	// 避免每次 get 都分配新对象。
+	sharedBindings map[string]*sharedBreakerBinding
 }
 
 // newBreakerSet 创建熔断器集合。
@@ -269,7 +301,20 @@ type breakerSet struct {
 // 返回说明：
 //   - [*breakerSet] 熔断器集合实例
 func newBreakerSet() *breakerSet {
-	return &breakerSet{breakers: make(map[string]*breaker)}
+	return &breakerSet{
+		breakers:       make(map[string]*breaker),
+		sharedBindings: make(map[string]*sharedBreakerBinding),
+	}
+}
+
+// setShared 注入跨副本共享熔断器，切换集合到共享模式。
+//
+// 参数说明：
+//   - sb: [*sharedBreaker] 共享熔断器实例
+func (s *breakerSet) setShared(sb *sharedBreaker) {
+	s.mu.Lock()
+	s.shared = sb
+	s.mu.Unlock()
 }
 
 // get 获取指定上游的熔断器，不存在时创建。
@@ -279,25 +324,38 @@ func newBreakerSet() *breakerSet {
 //   - cfg: [config.CircuitBreakerConfig] 熔断配置
 //
 // 返回说明：
-//   - [*breaker] 熔断器实例
+//   - [circuitBreaker] 熔断器实例（本地或共享）
 //
 // 说明：
 //
-//	配置每次调用都刷新到已有实例上。
-//	否则熔断配置在实例创建时被快照固定，
-//	后续改 YAML 不会生效——同样属于「配置写了不起作用」。
-func (s *breakerSet) get(name string, cfg config.CircuitBreakerConfig) *breaker {
+//	共享模式优先：注入共享熔断器后一律返回共享实现，
+//	保证所有副本数同一本账。配置每次调用都刷新到已有实例上，
+//	否则熔断配置在实例创建时被快照固定，后续改 YAML 不会生效——
+//	同样属于「配置写了不起作用」。
+func (s *breakerSet) get(name string, cfg config.CircuitBreakerConfig) circuitBreaker {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if b, ok := s.breakers[name]; ok {
+	if s.shared != nil {
+		binding := s.sharedBindings[name]
+		if binding == nil {
+			binding = &sharedBreakerBinding{sb: s.shared, upstream: name}
+			s.sharedBindings[name] = binding
+		}
+		s.mu.Unlock()
+		// 配置刷新在锁外执行（内部有自己的锁），避免锁嵌套。
+		binding.sb.applyConfig(cfg)
+		return binding
+	}
+	b, ok := s.breakers[name]
+	if ok {
 		b.mu.Lock()
 		b.cfg = cfg
 		b.mu.Unlock()
+		s.mu.Unlock()
 		return b
 	}
-	b := &breaker{cfg: cfg}
+	b = &breaker{cfg: cfg}
 	s.breakers[name] = b
+	s.mu.Unlock()
 	return b
 }
 

@@ -49,7 +49,7 @@ type attemptOutcome struct {
 	//	前者计入熔断器失败计数，后者不计入。
 	skipped bool
 	// breaker 是本次尝试对应上游的熔断器。
-	breaker *breaker
+	breaker circuitBreaker
 	// uw 是本次尝试的响应写入器，缓存回填与遥测要用它的内容。
 	uw *usageWriter
 	// deferred 是本次尝试的响应暂存器，决定了失败响应能否改派。
@@ -93,7 +93,7 @@ func (h *Handler) attemptForward(
 	// IMPORTANT: 不能用 isOpen 代替——isOpen 只做状态判断，
 	// 真正发请求前必须由 tryAcquire 占用探测名额，
 	// 否则半开期会同时放行一批请求压向还没恢复的上游。
-	if !brk.tryAcquire() {
+	if !brk.tryAcquire(r.Context()) {
 		// 上游已熔断：直接判定失败，让调用方降级到下一个候选。
 		h.log.Warn("上游处于熔断状态，跳过",
 			"upstream", cand.Name, "request_id", ids.RequestID)

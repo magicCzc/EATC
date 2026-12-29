@@ -79,6 +79,20 @@ circuit_breaker:
   #   否则等于用全量流量去打一个可能还没恢复的上游，
   #   大概率再次打挂并重新熔断，形成反复抖动。
   half_open_max_probes: 1
+  # 跨副本共享：熔断状态存 Redis，多副本数同一本账。
+  #
+  # 说明：
+  #   本地熔断器多副本部署时每个副本各数各的失败，
+  #   实际阈值被放大成「副本数 × 配置阈值」——
+  #   3 个副本配 5 次阈值实际要失败 15 次才全部熔断。
+  #   启用后所有副本共享失败计数与半开探测名额。
+  #   运行期 Redis 不可用时按 fail-open 放行（保护失效但业务不受影响）。
+  #   单副本部署可保持 false，省去每次请求的 Redis 往返。
+  shared: false
+  redis_addr: "127.0.0.1:6379"
+  redis_password: ""
+  redis_db: 0
+  key_prefix: "eatc:cb"
 
 metrics:
   enabled: true

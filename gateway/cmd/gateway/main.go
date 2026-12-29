@@ -317,6 +317,36 @@ func main() {
 		}
 	}
 
+	// 跨副本共享熔断器装配。
+	//
+	// 说明：
+	//   本地熔断器的状态在进程内存里，多副本部署时每个副本各数各的失败，
+	//   实际阈值被放大成「副本数 × 配置阈值」。
+	//   启用 shared 后，状态存进 Redis（Lua 脚本原子执行），
+	//   所有副本数同一本账。
+	//   运行期 Redis 不可用时按 fail-open 放行（保护失效但业务不受影响）；
+	//   启动期连不上则退回本地熔断模式——有一点保护总比没有好。
+	var sharedBreakerClient *redisx.Client
+	if cfg.CircuitBreaker.Enabled && cfg.CircuitBreaker.Shared {
+		cbRedis, err := redisx.NewClient(redisx.Options{
+			Addrs:    strings.Split(cfg.CircuitBreaker.RedisAddr, ","),
+			Password: cfg.CircuitBreaker.RedisPassword,
+			DB:       cfg.CircuitBreaker.RedisDB,
+		})
+		if err != nil {
+			logger.Warn("连接 Redis 失败，熔断器退回本地模式",
+				"redis", cfg.CircuitBreaker.RedisAddr, "error", err)
+		} else {
+			defer func() {
+				_ = cbRedis.Close()
+			}()
+			sharedBreakerClient = cbRedis
+			logger.Info("跨副本共享熔断器已启用",
+				"redis", cfg.CircuitBreaker.RedisAddr,
+				"key_prefix", cfg.CircuitBreaker.KeyPrefix)
+		}
+	}
+
 	handler := proxy.NewHandler(cfg, logger, metrics, quotaStore, tenantRegistry, reporter, tpmLimiter, respCache)
 	// 注入路由规则表：非 nil 时网关执行控制面下发的多部署路由与 Fallback。
 	handler.WithRoutes(routeTable)
@@ -324,6 +354,10 @@ func main() {
 	handler.WithVerifier(credentialVerifier)
 	// 注入智能体熔断判定器：非 nil 时命中禁用名单的智能体调用会被拒绝。
 	handler.WithAgentGuard(agentGuard)
+	// 注入共享熔断器：非 nil 时熔断状态跨副本共享（Redis 存储）。
+	if sharedBreakerClient != nil {
+		handler.WithSharedBreaker(sharedBreakerClient)
+	}
 
 	mux := http.NewServeMux()
 	mux.Handle("/", handler)

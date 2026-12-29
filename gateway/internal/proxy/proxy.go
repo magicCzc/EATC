@@ -32,6 +32,7 @@ import (
 	"github.com/magicCzc/EATC/gateway/internal/guardrails"
 	"github.com/magicCzc/EATC/gateway/internal/obsv"
 	"github.com/magicCzc/EATC/gateway/internal/quota"
+	"github.com/magicCzc/EATC/gateway/internal/redisx"
 	"github.com/magicCzc/EATC/gateway/internal/respcache"
 	"github.com/magicCzc/EATC/gateway/internal/routing"
 	"github.com/magicCzc/EATC/gateway/internal/telemetry"
@@ -216,6 +217,26 @@ func (h *Handler) WithVerifier(verifier *authn.Verifier) {
 //	未注入时行为与熔断引入前完全一致（不识别智能体身份）。
 func (h *Handler) WithAgentGuard(guard *agentguard.Verifier) {
 	h.agentGuard = guard
+}
+
+// WithSharedBreaker 启用跨副本共享熔断器。
+//
+// 参数说明：
+//   - client: [*redisx.Client] Redis 客户端
+//
+// 说明：
+//
+//	注入后，熔断状态不再存进程内存，改存 Redis（Lua 脚本原子执行），
+//	多副本共享同一份失败计数与半开探测名额——
+//	否则每个副本各数各的失败，实际阈值被放大成「副本数 × 配置阈值」。
+//	未注入时保持本地熔断（行为与引入前完全一致）。
+func (h *Handler) WithSharedBreaker(client *redisx.Client) {
+	h.breakers.setShared(newSharedBreaker(
+		client,
+		h.cfg.CircuitBreaker.KeyPrefix,
+		h.cfg.CircuitBreaker,
+		h.log,
+	))
 }
 
 // buildProxy 为单个上游构造 ReverseProxy。
@@ -629,7 +650,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.tryServeFromCache(w, r, ids, traceCtx, scope, start, cacheEntry)
 		// 命中缓存也算一次成功请求：计入限流桶（真实流量），
 		// 但不进 TPM 窗口与额度结算（没有真实模型消耗）。
-		h.metrics.SetUpstreamHealth(route.Upstream, !h.breakers.get(route.Upstream, h.cfg.CircuitBreaker).isOpen())
+		h.metrics.SetUpstreamHealth(route.Upstream, !h.breakers.get(route.Upstream, h.cfg.CircuitBreaker).isOpen(r.Context()))
 		return
 	}
 
@@ -746,7 +767,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 熔断器永远等不到探测结果，也就永远回不到 closed。
 	openCount := 0
 	for _, cand := range routeCandidates {
-		if h.breakers.get(cand.Name, h.cfg.CircuitBreaker).isOpen() {
+		if h.breakers.get(cand.Name, h.cfg.CircuitBreaker).isOpen(r.Context()) {
 			openCount++
 		}
 	}
@@ -967,7 +988,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !outcome.skipped {
 		// 熔断次数只在状态真正跃迁到 open 时计一次，
 		// 不在候选链统计循环里计——那是请求数不是熔断次数。
-		if outcome.breaker.record(isFailureStatus(status)) {
+		//
+		// NOTE: 用背景上下文而不是 r.Context()：
+		//   此刻响应已写完，客户端可能已断开（ctx 已取消），
+		//   若带着取消的 ctx 记账，这次真实失败会丢失，
+		//   故障上游的熔断打开时刻被推迟。
+		if outcome.breaker.record(context.Background(), isFailureStatus(status)) {
 			h.metrics.IncCircuitOpen(finalUpstream)
 		}
 	}
@@ -1056,7 +1082,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 上游熔断状态同步到指标。
-	h.metrics.SetUpstreamHealth(finalUpstream, !outcome.breaker.isOpen())
+	// NOTE: 背景上下文的理由同上——健康状态反映的是上游真实状态，
+	// 不能因为客户端断开就查不出来。
+	h.metrics.SetUpstreamHealth(finalUpstream, !outcome.breaker.isOpen(context.Background()))
 
 	// 9.6 响应缓存回填（P2-2）。
 	//
