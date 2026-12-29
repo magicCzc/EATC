@@ -123,9 +123,10 @@ func NewHandler(
 	// 额度守卫：仅在启用且存储可用时创建。
 	if cfg.Quota.Enabled && quotaStore != nil {
 		weights := quota.CostWeights{
-			Input:  cfg.Quota.InputWeight,
-			Output: cfg.Quota.OutputWeight,
-			Cached: cfg.Quota.CachedWeight,
+			Input:      cfg.Quota.InputWeight,
+			Output:     cfg.Quota.OutputWeight,
+			Cached:     cfg.Quota.CachedWeight,
+			CacheWrite: cfg.Quota.CacheWriteWeight,
 		}
 		h.quota = newQuotaGuard(
 			quotaStore,
@@ -578,9 +579,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	//   - 缓存故障一律当 MISS 回源，绝不影响业务正确性。
 	var cacheKey string
 	var cacheEntry *respcache.Entry
-	if h.respcache != nil && respcache.CacheableRequest(r.Method, r.URL.Path, safeRequestBody(r)) {
-		cacheKey = h.respcache.BuildKey(
-			cacheNamespace(ids.Consumer), scope.model, safeRequestBody(r))
+	if h.respcache != nil {
+		// 请求体只读一次：判定可缓存与计算缓存键用的是同一份字节。
+		//
+		// IMPORTANT: 不能读两次——safeRequestBody 每次都要完整读一遍流，
+		//   读两遍等于把请求体在内存里翻倍复制。
+		cacheBody := safeRequestBody(r)
+		if respcache.CacheableRequest(r.Method, r.URL.Path, cacheBody) {
+			cacheKey = h.respcache.BuildKey(
+				cacheNamespace(ids.Consumer), scope.model, cacheBody)
+		}
+	}
+	if cacheKey != "" {
 		if entry, err := h.respcache.Get(r.Context(), cacheKey); err != nil {
 			// Redis 故障：当 MISS 处理，记一条调试日志即可。
 			// 指标上单独记 error，不混进 miss——
@@ -788,6 +798,30 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 候选链已在第 4 步解析好（熔断检查时算过一次），此处直接复用。
 	candidates := routeCandidates
 
+	// 6.1 请求体快照（Fallback 降级能真正工作的前提）。
+	//
+	// IMPORTANT: 快照必须在输出 Token 上限裁剪之后采集——
+	//   裁剪改写的是请求体本身，快照必须与「真正下发的内容」一致，
+	//   否则降级重试发出去的是裁剪前的版本，与首跳行为不一致。
+	//
+	// WHY: ReverseProxy 转发时会把请求体读完并关闭，
+	//   第一次尝试之后请求体已被读空，
+	//   第二次尝试发出的是「Content-Length 声称有Content-Length声称有内容、
+	//   实际 body 为空」的畸形请求，上游必然返回 400/502——
+	//   降级链名义存在、实际必然失败。
+	//
+	// NOTE: 快照不可重放（请求体超限或读取失败）时收敛候选链到首跳，
+	//   而不是把残缺请求体发给下一个上游——
+	//   上游会把「内容缺失」误判成「参数错误」，排障方向被带偏。
+	snapshot := snapshotRequestBody(r)
+	if !snapshot.replayable && len(candidates) > 1 {
+		h.log.Warn("请求体不可重放，本次禁用降级重试",
+			"request_id", requestID,
+			"model", scope.model,
+			"candidates", len(candidates))
+		candidates = candidates[:1]
+	}
+
 	// 回写请求标识，供业务方与下游组件做端到端关联。
 	w.Header().Set(HeaderRequestID, requestID)
 	w.Header().Set(HeaderAttemptID, ids.AttemptID)
@@ -806,17 +840,57 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 做指标、结算与遥测——失败降级时，业务方只看到最终结果。
 	var outcome attemptOutcome
 	for idx, cand := range candidates {
+		// 每次尝试前重建请求体。
+		//
+		// WHY: ReverseProxy 转发时会把请求体读完并关闭，
+		//   第一次尝试之后请求体已被读空，
+		//   第二次尝试发出去的是「Content-Length 声称有内容、
+		//   实际 body 为空」的畸形请求，上游必然返回 400/502。
+		//
+		// IMPORTANT: 请求体不可重放时只发首跳（下面 break），
+		//   绝不能把残缺请求体发给下一个上游——
+		//   上游会把「内容缺失」误判成「参数错误」，排障方向被带偏。
+		if idx > 0 {
+			if !snapshot.replayable {
+				h.log.Warn("请求体不可重放，终止降级重试",
+					"request_id", requestID,
+					"model", scope.model,
+					"failed_upstream", cand.Name)
+				break
+			}
+			snapshot.restore(r)
+		}
 		outcome = h.attemptForward(r, w, cand, ids, scope, idx)
 		if !outcome.failed {
 			break
 		}
 		// 还有候选就继续降级重试。
+		//
+		// IMPORTANT: 三个「不能改派」的条件必须都检查，
+		//   任何一个漏检都会让客户端收到两段内容交织的畸形响应。
 		if idx+1 >= len(candidates) {
+			// 已经是最后一个候选：把暂存的错误响应交给客户端。
 			break
 		}
 		if !h.cfg.RouteRules.FallbackEnabled {
+			// 降级关闭：同样要把暂存的错误响应交给客户端。
 			break
 		}
+		if outcome.deferred != nil && outcome.deferred.passedThrough() {
+			// 内容已透传给客户端，无法改派。
+			break
+		}
+
+		// 丢弃本次失败尝试的响应（暂存在 deferredWriter 里），
+		// 改派到下一个候选。
+		//
+		// IMPORTANT: 必须丢弃——不丢弃的话，客户端会先收到上游 A 的
+		// 5xx 错误体，再收到上游 B 的成功响应，两段内容交织，
+		// 客户端解析出来的 JSON 直接是坏的。
+		if outcome.deferred != nil {
+			outcome.deferred.discard()
+		}
+
 		h.log.Warn("上游尝试失败，降级到下一个候选",
 			"request_id", requestID,
 			"failed_upstream", cand.Name,
@@ -848,6 +922,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// 6.2 把最后一次尝试的暂存响应交付给客户端。
+	//
+	// WHY: 5xx 响应被暂存在 deferredWriter 里，
+	//   循环结束时如果不管它，客户端会收到一个空响应（200 空体），
+	//   完全看不到上游真实的失败原因——
+	//   这是降级改造引入的坑，必须显式收口。
+	//
+	// NOTE: 成功路径下 deferred 已经透传（passedThrough=true），
+	//   这里的 flush 是空操作。
+	if outcome.deferred != nil {
+		outcome.deferred.flush()
+	}
+
 	// 7. 记录结果并更新熔断器状态。
 	latency := time.Since(start)
 	status := outcome.status
@@ -875,7 +962,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			model = "unknown"
 		}
 		h.metrics.AddTokens(finalUpstream, model,
-			usage.InputTokens, usage.OutputTokens, usage.CachedTokens)
+			usage.InputTokens, usage.OutputTokens, usage.CachedTokens,
+			usage.CacheWriteTokens, usage.ReasoningTokens)
 	}
 
 	// 首 token 延迟只在真正写出过字节时才有意义。
@@ -902,9 +990,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case status >= 200 && status < 300 && usage.Found:
 			if err := h.quota.settle(r.Context(), resolved, ids.IdempotencyKey, quota.TokenUsage{
-				Input:  usage.InputTokens,
-				Output: usage.OutputTokens,
-				Cached: usage.CachedTokens,
+				// IMPORTANT: 额度权重按「互斥分桶」计算——
+				// Input 只放未命中缓存、未写缓存的普通输入，
+				// 缓存读写各自独立成桶。
+				// 若把含缓存的总输入塞进 Input，
+				// 缓存 Token 会被按输入价计一次、按缓存权重再计一次，
+				// 等于重复扣额度。
+				Input:      usage.billableInput(),
+				Output:     usage.OutputTokens,
+				Cached:     usage.CachedTokens,
+				CacheWrite: usage.CacheWriteTokens,
 			}); err != nil {
 				h.log.Warn("额度结算失败", "request_id", requestID, "error", err)
 			}
@@ -1086,6 +1181,8 @@ func (h *Handler) emitCompleted(
 		base.InputTokens = int64(usage.InputTokens)
 		base.OutputTokens = int64(usage.OutputTokens)
 		base.CachedTokens = int64(usage.CachedTokens)
+		base.CacheWriteTokens = int64(usage.CacheWriteTokens)
+		base.ReasoningTokens = int64(usage.ReasoningTokens)
 	} else {
 		// 上游没给 usage：明确标记未知，而不是填 0 冒充「这次不消耗 Token」。
 		base.MeasurementType = telemetry.MeasurementUnknown
@@ -1184,16 +1281,14 @@ func injectRequestIDMetadata(r *http.Request) {
 	}
 
 	// 请求体过大时不做改写，避免为注入一个 ID 而把大请求体读进内存。
+	//
+	// IMPORTANT: 上限按「实际读到的字节数」判定，不能只看 Content-Length。
+	//	chunked 编码的请求 ContentLength 为 -1，
+	//	只看声明长度等于完全不限体积。
 	const maxInjectBodyBytes = 10 << 20
-	if r.ContentLength > maxInjectBodyBytes {
-		return
-	}
-
-	// 读取原始请求体，失败时不做任何改动。
-	raw, err := io.ReadAll(r.Body)
-	_ = r.Body.Close()
-	if err != nil {
-		r.Body = io.NopCloser(bytes.NewReader(raw))
+	raw, ok := readBodyUpTo(r, maxInjectBodyBytes)
+	if !ok {
+		// 超限：保持原样（readBodyUpTo 已还原请求体），不注入。
 		return
 	}
 

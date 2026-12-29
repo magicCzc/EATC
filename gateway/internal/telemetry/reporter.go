@@ -151,8 +151,20 @@ type Event struct {
 	// OutputTokens 是输出 Token 数，仅 ACTUAL 时有效。
 	OutputTokens int64 `json:"output_tokens"`
 
-	// CachedTokens 是缓存命中的输入 Token 数，仅 ACTUAL 时有效。
+	// CachedTokens 是缓存命中的输入 Token 数（缓存读），仅 ACTUAL 时有效。
 	CachedTokens int64 `json:"cached_tokens"`
+
+	// CacheWriteTokens 是写入上游缓存的输入 Token 数（缓存写），仅 ACTUAL 时有效。
+	//
+	// NOTE: 与 CachedTokens 必须分开上报——
+	//	两者单价不同（写缓存约为输入价的 1.25 倍，读缓存约为 0.1 倍），
+	//	合并上报等于把两种价格混成一种，账必然算不准。
+	CacheWriteTokens int64 `json:"cache_write_tokens"`
+
+	// ReasoningTokens 是推理 Token 数，仅 ACTUAL 时有效。
+	//
+	// NOTE: 该值已包含在 OutputTokens 内，只作观测，不重复计费。
+	ReasoningTokens int64 `json:"reasoning_tokens"`
 
 	// OccurredAt 是事件发生时刻。
 	OccurredAt time.Time `json:"occurred_at"`

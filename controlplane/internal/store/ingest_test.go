@@ -291,6 +291,113 @@ func TestIngestEventsWritesThreeTables(t *testing.T) {
 	}
 }
 
+// TestIngestEventsCacheWritePricing 验证缓存写被单独计价。
+//
+// 覆盖内容：
+//   - 缓存写 Token 独立落库到 cache_write_tokens 列
+//   - 成本按「普通输入价 + 输出价 + 缓存读价 + 缓存写价」四项分别核算
+//   - 缓存读与缓存写不会被当成同一档价格
+//
+// 说明：
+//
+//	缓存读约 0.1 倍输入价、缓存写约 1.25 倍输入价，
+//	两者混算时无论按哪档计费都会算错。
+func TestIngestEventsCacheWritePricing(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+
+	suffix := strconv.FormatInt(time.Now().UnixNano(), 10)
+
+	tenant, err := db.CreateTenant(ctx, "cachew-"+suffix,
+		"缓存写计价测试企业", "用于缓存写计价测试")
+	if err != nil {
+		t.Fatalf("创建企业失败: %v", err)
+	}
+	tenantID := tenant.ID
+
+	appID := createTestApp(t, db, tenantID, suffix, "cachew")
+
+	_, plaintext, err := db.IssueCredential(ctx, tenantID, appID,
+		"缓存写计价凭证", nil)
+	if err != nil {
+		t.Fatalf("签发凭证失败: %v", err)
+	}
+
+	// 价格：输入 1 分/1K、输出 2 分/1K、
+	// 缓存读 0.1 分/1K、缓存写 1.25 分/1K。
+	modelSlug := "cachew-model-" + suffix
+	if _, err := db.UpsertModelPrice(ctx, &ModelPrice{
+		ModelSlug:       modelSlug,
+		InputPrice:      1,
+		OutputPrice:     2,
+		CachedPrice:     0.1,
+		CacheWritePrice: 1.25,
+		Currency:        "CNY",
+	}); err != nil {
+		t.Fatalf("写入模型价格失败: %v", err)
+	}
+
+	// 输入总量 1000，其中缓存读 400、缓存写 200，
+	// 普通输入 = 1000 - 400 - 200 = 400。
+	// 输出 500，推理 100（已含在输出内，不单独计价）。
+	result, err := db.IngestEvents(ctx, []IngestEvent{
+		{
+			RequestID:        "cachew-req-" + suffix,
+			AttemptID:        "cachew-att-" + suffix,
+			ConsumerHash:     consumerHash("Bearer " + plaintext),
+			ModelSlug:        modelSlug,
+			Status:           "success",
+			HTTPStatus:       200,
+			LatencyMs:        120,
+			MeasurementType:  "ACTUAL",
+			InputTokens:      1000,
+			OutputTokens:     500,
+			CachedTokens:     400,
+			CacheWriteTokens: 200,
+			ReasoningTokens:  100,
+			OccurredAt:       time.Now(),
+		},
+	})
+	if err != nil {
+		t.Fatalf("摄取事件失败: %v", err)
+	}
+	if result.UsageRecorded != 1 || result.CostRecorded != 1 {
+		t.Fatalf("用量/成本落库数不正确: usage=%d cost=%d",
+			result.UsageRecorded, result.CostRecorded)
+	}
+
+	// 断言缓存写与推理 Token 独立落库。
+	var cacheWrite, reasoning int64
+	if err := db.pool.QueryRow(ctx,
+		`SELECT cache_write_tokens, reasoning_tokens FROM usage_records
+         WHERE attempt_id = $1`,
+		"cachew-att-"+suffix).Scan(&cacheWrite, &reasoning); err != nil {
+		t.Fatalf("查询用量记录失败: %v", err)
+	}
+	if cacheWrite != 200 {
+		t.Errorf("缓存写 Token = %d，期望 200", cacheWrite)
+	}
+	if reasoning != 100 {
+		t.Errorf("推理 Token = %d，期望 100", reasoning)
+	}
+
+	// 成本核算：
+	//   普通输入 = 1000 - 400 - 200 = 400，400/1000 * 1  = 0.4
+	//   输出     = 500/1000 * 2                      = 1.0
+	//   缓存读   = 400/1000 * 0.1                    = 0.04
+	//   缓存写   = 200/1000 * 1.25                   = 0.25
+	//   合计                                          = 1.69
+	var costAmount float64
+	if err := db.pool.QueryRow(ctx,
+		`SELECT cost_amount::float8 FROM cost_records WHERE request_id = $1`,
+		"cachew-req-"+suffix).Scan(&costAmount); err != nil {
+		t.Fatalf("查询成本记录失败: %v", err)
+	}
+	if diff := costAmount - 1.69; diff > 0.001 || diff < -0.001 {
+		t.Errorf("成本金额 = %v，期望 1.69", costAmount)
+	}
+}
+
 // TestIngestEventsIdempotent 验证重复上报不重复计费。
 //
 // 覆盖内容：

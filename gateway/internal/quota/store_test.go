@@ -696,6 +696,59 @@ func TestCostWeights(t *testing.T) {
 	}
 }
 
+// TestCostWeightsCacheWriteDimension 验证缓存写作为独立维度参与计费。
+//
+// 说明：
+//
+//	缓存写有真实上游成本（约输入价的 1.25 倍），
+//	必须与缓存读、普通输入分开成桶，
+//	否则无法按租户策略给缓存写单独定价。
+func TestCostWeightsCacheWriteDimension(t *testing.T) {
+	// 缓存写权重为 0（默认）：写缓存不额外消耗额度。
+	w := CostWeights{Input: 1, Output: 1, Cached: 0, CacheWrite: 0}
+	got := w.Cost(TokenUsage{Input: 100, Output: 50, Cached: 30, CacheWrite: 20})
+	// 100*1 + 50*1 + 30*0 + 20*0 = 150
+	if got != 150 {
+		t.Fatalf("缓存写权重为 0 时消耗应为 150, got=%d", got)
+	}
+
+	// 缓存写权重为 1：写缓存按输入价消耗额度。
+	w2 := CostWeights{Input: 1, Output: 1, Cached: 0, CacheWrite: 1}
+	got2 := w2.Cost(TokenUsage{Input: 100, Output: 50, Cached: 30, CacheWrite: 20})
+	// 100*1 + 50*1 + 30*0 + 20*1 = 170
+	if got2 != 170 {
+		t.Fatalf("缓存写权重为 1 时消耗应为 170, got=%d", got2)
+	}
+}
+
+// TestCostWeightsDimensionsAreDisjoint 验证四个维度互不重叠时计费正确。
+//
+// 说明：
+//
+//	若把含缓存的总输入塞进 Input，再把缓存量塞进 Cached，
+//	同一批 Token 会被计费两次。
+//	调用方必须按互斥口径传值。
+func TestCostWeightsDimensionsAreDisjoint(t *testing.T) {
+	w := CostWeights{Input: 1, Output: 1, Cached: 0.1, CacheWrite: 1.25}
+
+	// 互斥口径：100 普通输入 + 800 缓存读 + 200 缓存写 + 50 输出。
+	got := w.Cost(TokenUsage{
+		Input: 100, Output: 50, Cached: 800, CacheWrite: 200,
+	})
+	// 100*1 + 50*1 + 800*0.1 + 200*1.25 = 100 + 50 + 80 + 250 = 480
+	if got != 480 {
+		t.Fatalf("互斥分桶消耗应为 480, got=%d", got)
+	}
+
+	// 错误口径：把总输入（含缓存）也塞进 Input，会多计一次。
+	bad := w.Cost(TokenUsage{
+		Input: 1100, Output: 50, Cached: 800, CacheWrite: 200,
+	})
+	if bad <= got {
+		t.Fatalf("错误口径不应比互斥口径更省, bad=%d good=%d", bad, got)
+	}
+}
+
 // TestConcurrentReserveNotExceedLimit 验证并发预占不突破上限。
 //
 // 这是额度硬上限的核心保证。

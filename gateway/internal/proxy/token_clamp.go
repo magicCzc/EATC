@@ -114,19 +114,16 @@ func clampMaxTokensInBody(
 	}
 
 	// 请求体过大时不做改写，避免为裁剪一个数字而把大请求体读进内存。
+	//
+	// IMPORTANT: 上限按「实际读到的字节数」判定，不能只看 Content-Length。
+	//	chunked 编码的请求 ContentLength 为 -1，
+	//	只看声明长度等于完全不限体积，攻击者可用 chunked 绕过。
 	const maxClampBodyBytes = 10 << 20
-	if r.ContentLength > maxClampBodyBytes {
+	raw, ok := readBodyUpTo(r, maxClampBodyBytes)
+	if !ok {
+		// 超限：保持请求体原样（readBodyUpTo 已还原），不裁剪也不注入。
 		return 0, false
 	}
-
-	raw, err := io.ReadAll(r.Body)
-	_ = r.Body.Close()
-	if err != nil {
-		r.Body = io.NopCloser(bytes.NewReader(raw))
-		return 0, false
-	}
-	// 先还原原始请求体：无论裁剪是否成功，后续转发都要能读到完整内容。
-	r.Body = io.NopCloser(bytes.NewReader(raw))
 	r.ContentLength = int64(len(raw))
 
 	// IMPORTANT: 用 UseNumber 解码，避免大整数被转成 float64 丢精度

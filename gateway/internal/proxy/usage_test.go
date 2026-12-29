@@ -81,6 +81,112 @@ func TestExtractUsageCachedTokens(t *testing.T) {
 	if got.CachedTokens != 80 {
 		t.Errorf("缓存 Token 期望 80，实际 %d", got.CachedTokens)
 	}
+	// 普通输入 = 总输入 - 缓存读 - 缓存写 = 100 - 80 - 0 = 20。
+	if billable := got.billableInput(); billable != 20 {
+		t.Errorf("普通输入 Token 期望 20，实际 %d", billable)
+	}
+}
+
+// TestExtractUsageReasoningTokens 验证推理 Token 的解析。
+//
+// 说明：
+//
+//	推理 Token 必须能单独取出，否则无法回答
+//	「这次调用有多少 Token 花在思考上」。
+func TestExtractUsageReasoningTokens(t *testing.T) {
+	raw := []byte(`{"usage":{"prompt_tokens":100,"completion_tokens":50,` +
+		`"completion_tokens_details":{"reasoning_tokens":32}}}`)
+
+	got := extractUsage(raw)
+	if !got.Found {
+		t.Fatal("期望解析到 usage，实际未找到")
+	}
+	if got.ReasoningTokens != 32 {
+		t.Errorf("推理 Token 期望 32，实际 %d", got.ReasoningTokens)
+	}
+	// 推理 Token 已含在输出里，不参与普通输入的扣减。
+	if billable := got.billableInput(); billable != 100 {
+		t.Errorf("普通输入 Token 期望 100，实际 %d", billable)
+	}
+}
+
+// TestExtractUsageAnthropicNativeCache 验证 Anthropic 原生缓存字段的解析。
+//
+// 说明：
+//
+//	Anthropic 把缓存拆成 cache_creation_input_tokens（写）
+//	与 cache_read_input_tokens（读）两个独立字段，
+//	与 OpenAI 的 prompt_tokens_details.cached_tokens 语义完全不同。
+//
+//	更关键的是：Anthropic 的 input_tokens **不含**缓存部分，
+//	所以总输入需要补齐缓存读写，否则计价会少算。
+func TestExtractUsageAnthropicNativeCache(t *testing.T) {
+	raw := []byte(`{"usage":{"input_tokens":30,"output_tokens":10,` +
+		`"cache_creation_input_tokens":200,"cache_read_input_tokens":500}}`)
+
+	got := extractUsage(raw)
+	if !got.Found {
+		t.Fatal("期望解析到 usage，实际未找到")
+	}
+	if got.CachedTokens != 500 {
+		t.Errorf("缓存读 Token 期望 500，实际 %d", got.CachedTokens)
+	}
+	if got.CacheWriteTokens != 200 {
+		t.Errorf("缓存写 Token 期望 200，实际 %d", got.CacheWriteTokens)
+	}
+	// 总输入 = 30 + 500 + 200 = 730。
+	if got.InputTokens != 730 {
+		t.Errorf("总输入 Token 期望 730，实际 %d", got.InputTokens)
+	}
+	// 普通输入 = 730 - 500 - 200 = 30。
+	if billable := got.billableInput(); billable != 30 {
+		t.Errorf("普通输入 Token 期望 30，实际 %d", billable)
+	}
+}
+
+// TestExtractUsageAnthropicCacheCreationBreakdown 验证 Anthropic 分档缓存明细的解析。
+func TestExtractUsageAnthropicCacheCreationBreakdown(t *testing.T) {
+	raw := []byte(`{"usage":{"input_tokens":10,"output_tokens":5,` +
+		`"cache_creation":{"ephemeral_5m_input_tokens":100,` +
+		`"ephemeral_1h_input_tokens":20}}}`)
+
+	got := extractUsage(raw)
+	if !got.Found {
+		t.Fatal("期望解析到 usage，实际未找到")
+	}
+	if got.CacheWriteTokens != 120 {
+		t.Errorf("缓存写 Token 期望 120，实际 %d", got.CacheWriteTokens)
+	}
+	// 总输入 = 10 + 0（无缓存读）+ 120 = 130。
+	if got.InputTokens != 130 {
+		t.Errorf("总输入 Token 期望 130，实际 %d", got.InputTokens)
+	}
+}
+
+// TestExtractUsageOpenAICacheReadNotDoubleCounted 验证 OpenAI 格式下
+// 缓存不会被重复计入总输入。
+//
+// 说明：
+//
+//	OpenAI 的 prompt_tokens 已含缓存命中部分，
+//	若再补一次缓存量，总输入就会翻倍。
+func TestExtractUsageOpenAICacheReadNotDoubleCounted(t *testing.T) {
+	raw := []byte(`{"usage":{"prompt_tokens":1000,"completion_tokens":20,` +
+		`"prompt_tokens_details":{"cached_tokens":900}}}`)
+
+	got := extractUsage(raw)
+	if !got.Found {
+		t.Fatal("期望解析到 usage，实际未找到")
+	}
+	if got.InputTokens != 1000 {
+		t.Errorf("总输入 Token 期望 1000（不应叠加缓存），实际 %d", got.InputTokens)
+	}
+	if got.CacheWriteTokens != 0 {
+		t.Errorf("OpenAI 格式不应有缓存写，实际 %d", got.CacheWriteTokens)
+	}
+	if billable := got.billableInput(); billable != 100 {
+		t.Errorf("普通输入 Token 期望 100，实际 %d", billable)
+	}
 }
 
 // TestExtractUsageAltFieldNames 验证供应商使用 input_tokens/output_tokens 命名时的兼容。

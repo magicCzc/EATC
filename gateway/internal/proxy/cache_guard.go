@@ -17,8 +17,6 @@
 package proxy
 
 import (
-	"bytes"
-	"io"
 	"net/http"
 	"strconv"
 	"time"
@@ -34,26 +32,29 @@ import (
 //   - r: [*http.Request] 请求
 //
 // 返回说明：
-//   - []byte: 请求体字节；请求体缺失或超限时返回 nil
+//   - []byte: 请求体字节；请求体缺失、超限或读取失败时返回 nil
 //
 // 说明：
 //
 //	captureRequestMeta 已把请求体读出并还原为 NopCloser（可重读），
 //	这里再读一次不会消耗流。仍保留防御：Body 为 nil 或读失败时
 //	返回 nil，调用方以「不可缓存」处理。
+//
+// IMPORTANT: 这里绝不能「读一半就把 body 换成截断内容」。
+//
+//	那样做等于把请求体的后半段悄悄丢掉——
+//	上游收到的是残缺的提示词，却会返回 200，
+//	业务方看到的是「模型回答了，但完全不对」，
+//	排障时根本想不到是网关截断的。
+//	readBodyUpTo 会把已读部分接回原流，保证请求体完整。
 func safeRequestBody(r *http.Request) []byte {
-	if r.Body == nil {
+	if r == nil || r.Body == nil {
 		return nil
 	}
 	const maxCacheScanBytes = 1 << 20
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxCacheScanBytes+1))
-	if err != nil {
-		return nil
-	}
-	// 读完必须还原，后续转发（额度估算已完成，但 ReverseProxy 仍需读 body）。
-	r.Body = io.NopCloser(bytes.NewReader(raw))
-	r.ContentLength = int64(len(raw))
-	if len(raw) > maxCacheScanBytes {
+	raw, ok := readBodyUpTo(r, maxCacheScanBytes)
+	if !ok {
+		// 超限或读取失败：不可缓存，但请求体保持完整（readBodyUpTo 已还原）。
 		return nil
 	}
 	return raw
@@ -137,7 +138,8 @@ func (h *Handler) tryServeFromCache(
 		model = "unknown"
 	}
 	h.metrics.Observe("cache", r.URL.Path, entry.Status, latency)
-	h.metrics.AddTokens("cache", model, entry.Usage.InputTokens, 0, entry.Usage.InputTokens)
+	h.metrics.AddTokens("cache", model,
+		entry.Usage.InputTokens, 0, entry.Usage.InputTokens, 0, 0)
 
 	// 遥测：命中事件照常入库，measurement=ESTIMATED 表明
 	// 「这不是本次模型调用产生的真实用量」。

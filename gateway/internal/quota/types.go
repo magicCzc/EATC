@@ -124,16 +124,35 @@ type SettleResult struct {
 }
 
 // TokenUsage 是一次调用的真实 Token 用量。
+//
+// IMPORTANT: 四个维度互不重叠，加起来才是本次请求的总 Token 量。
+//
+//	Input      —— 未命中缓存、未写缓存的普通输入
+//	Cached     —— 命中上游缓存（读缓存）
+//	CacheWrite —— 写入上游缓存
+//	Output     —— 输出（含推理 Token）
+//
+//	生活化比喻：把一次请求想象成去图书馆办卡借书——
+//	自己带书（Input）、从书架借的（Cached）、
+//	现场复印入库（CacheWrite）、抄笔记带走的（Output）。
+//	四件事各算各的账，绝不能把「借来的书」再按自带书计一次。
+//
+// NOTE: 调用方必须按互斥口径传值。
+//
+//	把「含缓存的总输入」塞进 Input 再把缓存量塞进 Cached，
+//	等于把同一批 Token 计费两次。
 type TokenUsage struct {
-	// Input 是输入 Token 数。
+	// Input 是普通输入 Token 数（不含缓存读写部分）。
 	Input int
 	// Output 是输出 Token 数。
 	Output int
-	// Cached 是命中缓存的输入 Token 数。
+	// Cached 是命中缓存（读缓存）的输入 Token 数。
 	Cached int
+	// CacheWrite 是写入缓存的输入 Token 数。
+	CacheWrite int
 }
 
-// CostWeights 是四类 Token 的计费权重。
+// CostWeights 是五类 Token 的计费权重。
 type CostWeights struct {
 	// Input 是输入 Token 权重，默认 1。
 	Input float64 `json:"input" yaml:"input"`
@@ -141,6 +160,13 @@ type CostWeights struct {
 	Output float64 `json:"output" yaml:"output"`
 	// Cached 是缓存命中 Token 权重，默认 0（缓存命中不应重复计费）。
 	Cached float64 `json:"cached" yaml:"cached"`
+	// CacheWrite 是缓存写入 Token 权重，默认 0。
+	//
+	// NOTE: 写缓存有真实成本（上游按 1.25x 输入价收费），
+	//	但额度侧默认不额外计——额度管的是「用了多少模型能力」，
+	//	不是「花了多少钱」，两者由不同的机制负责。
+	//	需要精细计费的场景通过租户规则覆盖本权重。
+	CacheWrite float64 `json:"cache_write" yaml:"cache_write"`
 }
 
 // ChainBucket 是链路预占中的单个预算桶。
@@ -162,9 +188,9 @@ type ChainBucket struct {
 //   - 无
 //
 // 返回说明：
-//   - CostWeights: 输入输出各计 1，缓存命中不计费
+//   - CostWeights: 输入输出各计 1，缓存读写不计费
 func DefaultCostWeights() CostWeights {
-	return CostWeights{Input: 1, Output: 1, Cached: 0}
+	return CostWeights{Input: 1, Output: 1, Cached: 0, CacheWrite: 0}
 }
 
 // Cost 按权重计算额度消耗。
@@ -172,14 +198,26 @@ func DefaultCostWeights() CostWeights {
 // 说明：结果四舍五入取整，用整数计量。
 // 浮点累积误差会让额度随请求数漂移，长期看预算对不上账。
 //
+// IMPORTANT: usage 的四个维度必须互不重叠，
+//
+//	调用方需保证 Input 不含 Cached 与 CacheWrite，
+//	否则缓存 Token 会被按输入价计一次、按缓存权重再计一次——重复扣额度。
+//
 // 参数说明：
 //   - usage: Token 用量
 //
 // 返回说明：
 //   - int64: 加权后的额度消耗
+//
+// 使用示例：
+//
+//	w := DefaultCostWeights()
+//	cost := w.Cost(TokenUsage{Input: 200, Output: 50, Cached: 800})
+//	// 200*1 + 50*1 + 800*0 = 250
 func (w CostWeights) Cost(usage TokenUsage) int64 {
 	total := float64(usage.Input)*w.Input +
 		float64(usage.Output)*w.Output +
-		float64(usage.Cached)*w.Cached
+		float64(usage.Cached)*w.Cached +
+		float64(usage.CacheWrite)*w.CacheWrite
 	return int64(total + 0.5)
 }

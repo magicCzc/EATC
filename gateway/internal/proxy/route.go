@@ -256,15 +256,14 @@ func rewriteModelInBody(r *http.Request, upstreamModel string) bool {
 	}
 
 	// 请求体过大时不做改写，避免为改一个字段把大请求体读进内存。
+	//
+	// IMPORTANT: 上限按「实际读到的字节数」判定，不能只看 Content-Length。
+	//	chunked 编码的请求 ContentLength 为 -1，
+	//	只看声明长度等于完全不限体积。
 	const maxRewriteBodyBytes = 10 << 20
-	if r.ContentLength > maxRewriteBodyBytes {
-		return false
-	}
-
-	raw, err := io.ReadAll(r.Body)
-	_ = r.Body.Close()
-	if err != nil {
-		r.Body = io.NopCloser(strings.NewReader(string(raw)))
+	raw, ok := readBodyUpTo(r, maxRewriteBodyBytes)
+	if !ok {
+		// 超限：保持原样（readBodyUpTo 已还原请求体），不做改写。
 		return false
 	}
 

@@ -11,7 +11,10 @@ package proxy
 //     幂等键必须改用 attempt_id，否则第二次尝试的预占会命中幂等检查
 //     不扣额度，而上游照样真实消耗 —— 账上记 1 倍、上游花 N 倍，静默超卖。
 //
-//  2. 只有「还没写出响应体」的失败才能降级：
+//  2. 只有「客户端还没收到内容」的失败才能降级：
+//     5xx 响应会先暂存在网关内部（见 deferred_response.go），
+//     确认能改派就丢弃、改派下一个上游；
+//     只有最后一个候选失败时，才把暂存的错误响应交给客户端。
 //     SSE 场景下一旦写出首字节，客户端已经在消费流，
 //     再发第二个上游的响应会造成内容交织。
 //
@@ -49,6 +52,13 @@ type attemptOutcome struct {
 	breaker *breaker
 	// uw 是本次尝试的响应写入器，缓存回填与遥测要用它的内容。
 	uw *usageWriter
+	// deferred 是本次尝试的响应暂存器，决定了失败响应能否改派。
+	//
+	// 说明：
+	//
+	//	5xx 响应会先被它暂存起来，
+	//	由调用方决定「丢弃改派」还是「交付客户端」。
+	deferred *deferredWriter
 }
 
 // attemptForward 对单个候选上游执行一次转发尝试。
@@ -110,10 +120,20 @@ func (h *Handler) attemptForward(
 
 	rp := h.getProxy(cand.Name, &cand)
 
-	recorder := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+	// 响应暂存器：5xx 响应先暂存，等调用方决定是否改派。
+	//
+	// WHY: 若直接把响应写给客户端，判定出 5xx 时错误体已经发出，
+	//   降级在真实失败场景下永远不触发。
+	//
+	// IMPORTANT: 暂存器必须在 statusRecorder 内层——
+	//   statusRecorder 要先记下状态码（判断成败靠它），
+	//   usageWriter 要先采集 usage 与首字节时刻。
+	deferral := newDeferredWriter(w)
+
+	recorder := &statusRecorder{ResponseWriter: deferral, status: http.StatusOK}
 	// usageWriter 包在 statusRecorder 外层，负责采集 Token 用量与首字节时刻。
-	// IMPORTANT: 写入链为 ReverseProxy → usageWriter → statusRecorder → 客户端，
-	// 三者不可交换位置。
+	// IMPORTANT: 写入链为 ReverseProxy → usageWriter → statusRecorder →
+	// deferredWriter → 客户端，四者不可交换位置。
 	uw := &usageWriter{ResponseWriter: recorder}
 
 	// 并发连接数：转发开始前加一，结束后减一。
@@ -130,12 +150,12 @@ func (h *Handler) attemptForward(
 	// 规则：
 	//   - 5xx / 502 / 503 等上游侧错误 → 可降级；
 	//   - 4xx 是调用方问题 → 不可降级（换上游同样会失败）；
-	//   - 已写出响应体 → 不可降级（客户端已在消费流）。
+	//   - 响应已透传给客户端 → 不可降级（客户端手上已有内容）。
 	failed := isFailureStatus(status)
 	if status >= 400 && status < 500 {
 		failed = false
 	}
-	if !uw.firstWriteAt.IsZero() && status >= 400 {
+	if deferral.passedThrough() && status >= 400 {
 		// 已经往客户端写过内容，不能再发第二个上游的响应。
 		failed = false
 	}
@@ -164,5 +184,6 @@ func (h *Handler) attemptForward(
 		failed:       failed,
 		breaker:      brk,
 		uw:           uw,
+		deferred:     deferral,
 	}
 }

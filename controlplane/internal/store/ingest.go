@@ -75,8 +75,18 @@ type IngestEvent struct {
 	InputTokens int64
 	// OutputTokens 是输出 Token 数。
 	OutputTokens int64
-	// CachedTokens 是缓存命中的输入 Token 数。
+	// CachedTokens 是缓存命中（读缓存）的输入 Token 数。
 	CachedTokens int64
+	// CacheWriteTokens 是写入上游缓存的输入 Token 数（缓存写）。
+	//
+	// NOTE: 与 CachedTokens 必须分开——
+	//	两者单价不同（写缓存约为输入价的 1.25 倍，读缓存约为 0.1 倍），
+	//	合并上报等于把两种价格混成一种。
+	CacheWriteTokens int64
+	// ReasoningTokens 是推理 Token 数。
+	//
+	// NOTE: 已包含在 OutputTokens 内，仅作观测，不重复计费。
+	ReasoningTokens int64
 	// OccurredAt 是事件发生时刻。
 	OccurredAt time.Time
 }
@@ -333,15 +343,18 @@ func (d *DB) writeUsageRecord(
 		ev.InputTokens = 0
 		ev.OutputTokens = 0
 		ev.CachedTokens = 0
+		ev.CacheWriteTokens = 0
+		ev.ReasoningTokens = 0
 	}
 
 	const insert = `
 INSERT INTO usage_records (
     request_id, attempt_id, tenant_id, model_slug,
     provider_slug, deployment_name, measurement_type,
-    input_tokens, output_tokens, cached_tokens, latency_ms,
+    input_tokens, output_tokens, cached_tokens,
+    cache_write_tokens, reasoning_tokens, latency_ms,
     http_status, error_code, occurred_at
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
 ON CONFLICT (attempt_id) DO NOTHING
 RETURNING id`
 
@@ -350,6 +363,7 @@ RETURNING id`
 		ev.RequestID, ev.AttemptID, nullableID(tenantID), ev.ModelSlug,
 		ev.ProviderSlug, ev.DeploymentName, measurement,
 		ev.InputTokens, ev.OutputTokens, ev.CachedTokens,
+		ev.CacheWriteTokens, ev.ReasoningTokens,
 		ev.LatencyMs, ev.HTTPStatus, ev.ErrorCode, ev.OccurredAt,
 	).Scan(&id)
 	if err != nil {
@@ -474,18 +488,29 @@ func (d *DB) writeCostRecord(
 		return 0, nil
 	}
 
-	// 输入与输出按各自单价计费，缓存命中部分按缓存价计费。
-	// IMPORTANT: 缓存 Token 是输入的一部分，
-	// 因此要用「输入 Token 减去缓存 Token」作为按输入价计费的部分。
-	billableInput := ev.InputTokens - ev.CachedTokens
+	// 输入与输出按各自单价计费，缓存读写各按自己的缓存价计费。
+	//
+	// IMPORTANT: 缓存读与缓存写都是「输入的一部分」，
+	//	所以要用「输入 Token 减去缓存读、减去缓存写」
+	//	作为按普通输入价计费的部分。
+	//
+	//	生活化比喻：一次请求的输入相当于「去超市结账」，
+	//	普通商品按原价、会员商品按会员价、
+	//	代存柜按寄存费——三类商品各有各的价，
+	//	混算就会算错。
+	billableInput := ev.InputTokens - ev.CachedTokens - ev.CacheWriteTokens
 	if billableInput < 0 {
 		billableInput = 0
 	}
 
 	// 单价单位是「分 / 每 1K Token」，Token 数除以 1000 得到计费单位数。
+	//
+	// NOTE: 推理 Token 已包含在输出 Token 内，不单独计价——
+	//	否则等于对同一批 Token 收两次钱。
 	amount := float64(billableInput)/1000.0*price.InputPrice +
 		float64(ev.OutputTokens)/1000.0*price.OutputPrice +
-		float64(ev.CachedTokens)/1000.0*price.CachedPrice
+		float64(ev.CachedTokens)/1000.0*price.CachedPrice +
+		float64(ev.CacheWriteTokens)/1000.0*price.CacheWritePrice
 	if amount < 0 {
 		amount = 0
 	}
@@ -552,8 +577,12 @@ type ModelPrice struct {
 	InputPrice float64 `json:"input_price"`
 	// OutputPrice 是输出单价，单位「分」。
 	OutputPrice float64 `json:"output_price"`
-	// CachedPrice 是缓存命中单价，单位「分」。
+	// CachedPrice 是缓存读（命中上游缓存）单价，单位「分」。
 	CachedPrice float64 `json:"cached_price"`
+	// CacheWritePrice 是缓存写（新建上游缓存）单价，单位「分」。
+	//
+	// NOTE: 通常约为输入价的 1.25 倍，与缓存读价（≈0.1 倍）并列。
+	CacheWritePrice float64 `json:"cache_write_price"`
 	// Currency 是币种。
 	Currency string `json:"currency"`
 	// EffectiveFrom 是生效时刻。
@@ -589,6 +618,7 @@ func (d *DB) lookupPrice(
 	const query = `
 SELECT id, model_slug, price_version, price_unit,
        input_price::float8, output_price::float8, cached_price::float8,
+       cache_write_price::float8,
        currency, effective_from, effective_to
 FROM model_prices
 WHERE model_slug = $1
@@ -601,6 +631,7 @@ LIMIT 1`
 	err := d.pool.QueryRow(ctx, query, modelSlug, at).Scan(
 		&price.ID, &price.ModelSlug, &price.PriceVersion, &price.PriceUnit,
 		&price.InputPrice, &price.OutputPrice, &price.CachedPrice,
+		&price.CacheWritePrice,
 		&price.Currency, &price.EffectiveFrom, &price.EffectiveTo,
 	)
 	if err != nil {
@@ -634,6 +665,7 @@ func (d *DB) ListModelPrices(
 	const query = `
 SELECT id, model_slug, price_version, price_unit,
        input_price::float8, output_price::float8, cached_price::float8,
+       cache_write_price::float8,
        currency, effective_from, effective_to
 FROM model_prices
 WHERE ($1 = '' OR model_slug = $1)
@@ -652,6 +684,7 @@ LIMIT $2`
 		if err := rows.Scan(
 			&p.ID, &p.ModelSlug, &p.PriceVersion, &p.PriceUnit,
 			&p.InputPrice, &p.OutputPrice, &p.CachedPrice,
+			&p.CacheWritePrice,
 			&p.Currency, &p.EffectiveFrom, &p.EffectiveTo,
 		); err != nil {
 			return nil, fmt.Errorf("扫描模型价格记录失败: %w", err)
@@ -730,22 +763,24 @@ WHERE model_slug = $1 AND price_version = $3 AND effective_to IS NULL`
 	const insert = `
 INSERT INTO model_prices (
     model_slug, price_version, price_unit,
-    input_price, output_price, cached_price,
+    input_price, output_price, cached_price, cache_write_price,
     effective_from, effective_to, currency
-) VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, $8)
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL, $9)
 ON CONFLICT (model_slug, price_version) DO UPDATE SET
-    price_unit     = EXCLUDED.price_unit,
-    input_price    = EXCLUDED.input_price,
-    output_price   = EXCLUDED.output_price,
-    cached_price   = EXCLUDED.cached_price,
-    effective_from = EXCLUDED.effective_from,
-    currency       = EXCLUDED.currency
+    price_unit        = EXCLUDED.price_unit,
+    input_price       = EXCLUDED.input_price,
+    output_price      = EXCLUDED.output_price,
+    cached_price      = EXCLUDED.cached_price,
+    cache_write_price = EXCLUDED.cache_write_price,
+    effective_from    = EXCLUDED.effective_from,
+    currency          = EXCLUDED.currency
 RETURNING id, effective_from`
 
 	out := &ModelPrice{}
 	err = tx.QueryRow(ctx, insert,
 		price.ModelSlug, price.PriceVersion, price.PriceUnit,
 		price.InputPrice, price.OutputPrice, price.CachedPrice,
+		price.CacheWritePrice,
 		price.EffectiveFrom, price.Currency,
 	).Scan(&out.ID, &out.EffectiveFrom)
 	if err != nil {
@@ -761,6 +796,7 @@ RETURNING id, effective_from`
 	out.InputPrice = price.InputPrice
 	out.OutputPrice = price.OutputPrice
 	out.CachedPrice = price.CachedPrice
+	out.CacheWritePrice = price.CacheWritePrice
 	out.Currency = price.Currency
 	return out, nil
 }

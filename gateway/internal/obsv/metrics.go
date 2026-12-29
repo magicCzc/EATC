@@ -163,7 +163,7 @@ func New() *Metrics {
 		tokenUsage: prometheus.NewCounterVec(
 			prometheus.CounterOpts{
 				Name: "eatc_gateway_token_usage_total",
-				Help: "Token 消耗量，direction 标签区分 input/output",
+				Help: "Token 消耗量，direction 标签区分 input/output/cached/cache_write/reasoning",
 			},
 			[]string{"upstream", "model", "direction"},
 		),
@@ -275,16 +275,32 @@ func (m *Metrics) ObserveFirstToken(upstream, path string, latency time.Duration
 // 参数说明：
 // - upstream: [string] 上游名称
 // - model: [string] 模型名
-// - inputTokens: [int] 输入 Token 数
+// - inputTokens: [int] 输入 Token 数（含缓存命中与缓存写入部分）
 // - outputTokens: [int] 输出 Token 数
-// - cachedTokens: [int] 命中上游提示词缓存的 Token 数
+// - cachedTokens: [int] 缓存命中（读缓存）的 Token 数
+// - cacheWriteTokens: [int] 缓存写入的 Token 数
+// - reasoningTokens: [int] 推理 Token 数
 //
 // 说明：
 //
 //	只有拿到真实 usage 才调用本方法。上游未返回 usage 时不调用，
 //
 // 绝不用估算值冒充真实消耗。
-func (m *Metrics) AddTokens(upstream, model string, inputTokens, outputTokens, cachedTokens int) {
+//
+// IMPORTANT: direction 标签把 Token 拆成五个维度，
+//
+//	这是「成本能算对」的前提——
+//	读缓存（≈0.1x）、写缓存（≈1.25x）、普通输入（1x）、
+//	输出（1x）、推理（已含在输出内）单价各不相同，
+//	混成一坨就必然算错账。
+//
+//	生活化比喻：同样是一杯水，
+//	从水龙头接的是全价，自带水杯续杯是会员价，
+//	第一次办卡要交年费——三件事三套价，绝不能合并成「一杯水」。
+func (m *Metrics) AddTokens(
+	upstream, model string,
+	inputTokens, outputTokens, cachedTokens, cacheWriteTokens, reasoningTokens int,
+) {
 	// NOTE: 缓存命中率由 PromQL 计算：rate(cached) / rate(input)。
 	if inputTokens > 0 {
 		m.tokenUsage.WithLabelValues(upstream, model, "input").Add(float64(inputTokens))
@@ -294,6 +310,12 @@ func (m *Metrics) AddTokens(upstream, model string, inputTokens, outputTokens, c
 	}
 	if cachedTokens > 0 {
 		m.tokenUsage.WithLabelValues(upstream, model, "cached").Add(float64(cachedTokens))
+	}
+	if cacheWriteTokens > 0 {
+		m.tokenUsage.WithLabelValues(upstream, model, "cache_write").Add(float64(cacheWriteTokens))
+	}
+	if reasoningTokens > 0 {
+		m.tokenUsage.WithLabelValues(upstream, model, "reasoning").Add(float64(reasoningTokens))
 	}
 }
 

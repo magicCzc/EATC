@@ -150,13 +150,35 @@ func extractResponseModel(raw []byte) string {
 }
 
 // usageResult 保存从响应中解析出的 Token 用量。
+//
+// 说明：缓存维度被拆成「读」与「写」两档，这是计费正确性的前提。
+//
+//	生活化比喻：把提示词缓存想象成「图书馆的借阅卡」——
+//	读缓存（cache read）是把书从书架上取下来看，
+//	很便宜；写缓存（cache write）是把这本书重新抄一遍存进图书馆，
+//	很贵。两者混为一谈，成本就会算错。
 type usageResult struct {
 	// InputTokens 是输入（提示词）Token 数。
+	//
+	// NOTE: 此值是「上游报告的总输入量」，
+	// 包含缓存命中与缓存写入的部分（各供应商口径一致）。
 	InputTokens int
 	// OutputTokens 是输出（补全）Token 数。
 	OutputTokens int
-	// CachedTokens 是命中上游提示词缓存的 Token 数。
+	// CachedTokens 是命中上游提示词缓存的 Token 数（缓存读）。
+	//
+	// NOTE: 只有「读缓存」才有优惠，「写缓存」另计 CacheWriteTokens。
 	CachedTokens int
+	// CacheWriteTokens 是写入上游提示词缓存的 Token 数（缓存写）。
+	//
+	// NOTE: 写缓存单价通常约为普通输入的 1.25 倍，
+	// 必须与读缓存分开计价，否则成本会显著低估。
+	CacheWriteTokens int
+	// ReasoningTokens 是推理模型消耗的思考 Token 数。
+	//
+	// NOTE: 该值通常已包含在 OutputTokens 内，
+	// 仅用于观测「思考占比」，不参与计费，避免重复扣费。
+	ReasoningTokens int
 	// Found 表示是否成功解析到 usage。
 	Found bool
 }
@@ -164,19 +186,51 @@ type usageResult struct {
 // usagePayload 是 usage 字段的兼容解析结构。
 //
 // NOTE: 同时兼容 OpenAI 的 prompt_tokens/completion_tokens 与
-// 部分供应商使用的 input_tokens/output_tokens 两种命名。
+// 部分供应商使用的 input_tokens/output_tokens 两种命名，
+// 并额外支持 Anthropic 原生的缓存读写字段。
 type usagePayload struct {
 	PromptTokens     int `json:"prompt_tokens"`
 	CompletionTokens int `json:"completion_tokens"`
 	InputTokens      int `json:"input_tokens"`
 	OutputTokens     int `json:"output_tokens"`
 	TotalTokens      int `json:"total_tokens"`
-	PromptDetails    struct {
+
+	// PromptDetails 是 OpenAI 风格的输入明细。
+	PromptDetails struct {
 		CachedTokens int `json:"cached_tokens"`
+		// AudioTokens 是音频输入 Token 数。
+		AudioTokens int `json:"audio_tokens"`
 	} `json:"prompt_tokens_details"`
+
+	// InputDetails 是部分供应商（如 DeepSeek）使用的输入明细。
 	InputDetails struct {
 		CachedTokens int `json:"cached_tokens"`
 	} `json:"input_tokens_details"`
+
+	// CompletionDetails 是输出明细，承载推理 Token 数。
+	CompletionDetails struct {
+		ReasoningTokens int `json:"reasoning_tokens"`
+		AudioTokens     int `json:"audio_tokens"`
+	} `json:"completion_tokens_details"`
+
+	// CacheCreationInputTokens 是 Anthropic 原生的「写缓存」Token 数。
+	//
+	// NOTE: Anthropic 把缓存命中与缓存写入拆成两个独立字段，
+	// 语义与 OpenAI 的 prompt_tokens_details.cached_tokens 不同，
+	// 不能互相替代。
+	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
+
+	// CacheReadInputTokens 是 Anthropic 原生的「读缓存」Token 数。
+	CacheReadInputTokens int `json:"cache_read_input_tokens"`
+
+	// CacheCreation 是 Anthropic 原生的缓存写入明细（分 TTL 档位）。
+	//
+	// NOTE: 这里的数字与 CacheCreationInputTokens 是同一批 Token 的
+	// 两种呈现方式，取其一即可，不可相加。
+	CacheCreation struct {
+		Ephemeral5mInputTokens int `json:"ephemeral_5m_input_tokens"`
+		Ephemeral1hInputTokens int `json:"ephemeral_1h_input_tokens"`
+	} `json:"cache_creation"`
 }
 
 // extractUsage 从响应体尾部解析 Token 用量。
@@ -239,19 +293,96 @@ func extractUsage(raw []byte) usageResult {
 	}
 
 	result := usageResult{Found: true}
-	result.InputTokens = payload.PromptTokens
-	if result.InputTokens == 0 {
-		result.InputTokens = payload.InputTokens
-	}
 	result.OutputTokens = payload.CompletionTokens
 	if result.OutputTokens == 0 {
 		result.OutputTokens = payload.OutputTokens
 	}
+
+	// 缓存读（命中已有缓存）：三套命名任选其一，取第一个非零值。
+	//
+	// WHY 分三套：OpenAI 用 prompt_tokens_details.cached_tokens，
+	//	DeepSeek 等用 input_tokens_details.cached_tokens，
+	//	Anthropic 用顶层的 cache_read_input_tokens。
 	result.CachedTokens = payload.PromptDetails.CachedTokens
 	if result.CachedTokens == 0 {
 		result.CachedTokens = payload.InputDetails.CachedTokens
 	}
+	if result.CachedTokens == 0 {
+		result.CachedTokens = payload.CacheReadInputTokens
+	}
+
+	// 缓存写（本次新建缓存）：Anthropic 独有。
+	//
+	// NOTE: Anthropic 同时提供扁平的 cache_creation_input_tokens
+	// 与分档的 cache_creation 对象，两者取其一，不相加。
+	result.CacheWriteTokens = payload.CacheCreationInputTokens
+	if result.CacheWriteTokens == 0 {
+		result.CacheWriteTokens = payload.CacheCreation.Ephemeral5mInputTokens +
+			payload.CacheCreation.Ephemeral1hInputTokens
+	}
+
+	// 输入总量归一化。
+	//
+	// IMPORTANT: 这里有一个跨厂商的口径差异，是计费出错的头号来源——
+	//
+	//	OpenAI 的 prompt_tokens **包含**缓存命中的部分；
+	//	Anthropic 的 input_tokens **不包含**缓存读与缓存写的部分。
+	//
+	//	生活化比喻：OpenAI 报的是「书架上总共放了多少本书」，
+	//	Anthropic 报的是「这次新搬上去多少本」——
+	//	同一个问题，两种量纲，直接混用必然算出两种账单。
+	//
+	//	归一化后统一口径为「本次请求的总输入量」，
+	//	其中包含缓存读与缓存写，后续扣减得到普通输入量。
+	result.InputTokens = payload.PromptTokens
+	if result.InputTokens == 0 {
+		result.InputTokens = payload.InputTokens
+		// Anthropic 原生格式：input_tokens 不含缓存部分，需要补齐。
+		//
+		// NOTE: 只在 OpenAI 兼容字段缺失时走这条分支，
+		//	避免与 prompt_tokens 口径重复累加。
+		//
+		//	判定条件必须覆盖 Anthropic 的全部缓存字段写法：
+		//	顶层 cache_read_input_tokens、顶层 cache_creation_input_tokens、
+		//	以及分档的 cache_creation 对象——
+		//	漏掉任何一个都会让总输入少算缓存部分。
+		hasAnthropicCache := payload.CacheReadInputTokens > 0 ||
+			payload.CacheCreationInputTokens > 0 ||
+			payload.CacheCreation.Ephemeral5mInputTokens > 0 ||
+			payload.CacheCreation.Ephemeral1hInputTokens > 0
+		if hasAnthropicCache {
+			result.InputTokens += result.CachedTokens + result.CacheWriteTokens
+		}
+	}
+
+	// 推理 Token：只观测，不计费。
+	//
+	// NOTE: 推理 Token 已包含在 completion_tokens 里，
+	// 单独统计是为了观察「思考占比」，
+	// 若再拿它计一次费就是对用户重复收费。
+	result.ReasoningTokens = payload.CompletionDetails.ReasoningTokens
+
 	return result
+}
+
+// billableInput 返回按普通输入价计费的 Token 数。
+//
+// 参数说明：
+//   - u: [usageResult] 用量解析结果
+//
+// 返回说明：
+//   - [int] 应按普通输入单价计费的 Token 数
+//
+// 说明：
+//
+//	缓存命中的那部分输入有独立优惠价，不能按普通输入价计费。
+//	缓存写入的部分同样有独立单价，也不按普通输入价计费。
+func (u usageResult) billableInput() int {
+	billable := u.InputTokens - u.CachedTokens - u.CacheWriteTokens
+	if billable < 0 {
+		return 0
+	}
+	return billable
 }
 
 // internalDetailHeader 是承载上游错误原始细节的内部响应头。
@@ -499,6 +630,11 @@ const defaultMaxTokensReserve = 1024
 // IMPORTANT: 必须在额度预占之前调用。
 // 预占额度要按输入量与输出余量估算，这些信息只在请求体里，
 // 转发之后才采集就来不及了。
+//
+// IMPORTANT: 读取必须按「实际读到的字节数」设限，不能只看 Content-Length。
+// chunked 编码的请求没有 Content-Length（值为 -1），
+// 只按声明长度判断等于完全不限体积——
+// 一个 chunked 请求可以把任意大小的内容塞进网关内存。
 func captureRequestMeta(r *http.Request) {
 	scope, ok := r.Context().Value(ctxKeyScope).(*requestScope)
 	if !ok || r.Body == nil {
@@ -511,23 +647,80 @@ func captureRequestMeta(r *http.Request) {
 	}
 
 	const maxScanBodyBytes = 1 << 20
-	if r.ContentLength > maxScanBodyBytes {
+	// readBodyUpTo 按实际读到的字节数设限，并把已读部分接回原流，
+	// 请求体始终保持完整可读。
+	raw, ok := readBodyUpTo(r, maxScanBodyBytes)
+	if !ok {
+		// 请求体超过扫描上限：不做完整解析，只从前缀尽力提取模型名
+		// （模型名通常在请求体开头），并保留请求体完整性。
+		scope.model = extractModelNameLoose(raw)
+		scope.bodyBytes = declaredBodyBytes(r)
 		return
 	}
-
-	raw, err := io.ReadAll(r.Body)
-	_ = r.Body.Close()
-	if err != nil {
-		r.Body = io.NopCloser(bytes.NewReader(raw))
-		return
-	}
-	r.Body = io.NopCloser(bytes.NewReader(raw))
 	r.ContentLength = int64(len(raw))
 
 	scope.model = extractModelName(raw)
 	scope.bodyBytes = len(raw)
 	scope.maxTokens = extractMaxTokens(raw)
 	scope.isStream = extractStreamFlag(raw)
+}
+
+// declaredBodyBytes 估算请求体的字节数。
+//
+// 参数说明：
+// - r: [*http.Request] 待转发的请求
+//
+// 返回说明：
+// - [int] 已知长度时的字节数；长度未知返回 0
+//
+// 说明：
+//
+//	chunked 编码没有 Content-Length，此时只能返回 0（未知）。
+//	调用方据此把输入量估算降级为「按 0 估」，
+//	结算时用真实 usage 补记，不会造成超卖。
+func declaredBodyBytes(r *http.Request) int {
+	if r == nil || r.ContentLength <= 0 {
+		return 0
+	}
+	return int(r.ContentLength)
+}
+
+// extractModelNameLoose 从（可能被截断的）请求体里尽力提取模型名。
+//
+// 参数说明：
+// - raw: [[]byte] 请求体字节（可能是前缀）
+//
+// 返回说明：
+// - [string] 模型名，未找到返回空串
+//
+// 说明：
+//
+//	请求体超限时无法做完整 JSON 解析，
+//	但模型名几乎总在请求体的开头部分，
+//	用「定位 model 键 → 取字符串值」的宽松方式捞一把，
+//	比直接退化成 unknown 更实用（模型名决定路由与计费）。
+func extractModelNameLoose(raw []byte) string {
+	if model := extractModelName(raw); model != "" {
+		return model
+	}
+	idx := bytes.Index(raw, []byte(`"model"`))
+	if idx < 0 {
+		return ""
+	}
+	rest := raw[idx+len(`"model"`):]
+	colon := bytes.IndexByte(rest, ':')
+	if colon < 0 {
+		return ""
+	}
+	rest = bytes.TrimLeft(rest[colon+1:], " \t\r\n")
+	if len(rest) == 0 || rest[0] != '"' {
+		return ""
+	}
+	end := bytes.IndexByte(rest[1:], '"')
+	if end < 0 {
+		return ""
+	}
+	return string(rest[1 : end+1])
 }
 
 // extractStreamFlag 从请求体解析是否流式响应。

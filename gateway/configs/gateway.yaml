@@ -104,10 +104,42 @@ quota:
   # 扫描间隔（秒）与单次处理条数上限。
   reclaim_interval_sec: 60
   reclaim_batch_size: 200
-  # 加权系数：输入输出各计 1，缓存命中不计费。
+  # 加权系数：输入输出各计 1，缓存读写不计费。
+  #
+  # IMPORTANT: 四个维度互不重叠——input 只放未命中缓存、未写缓存的普通输入，
+  #   缓存读（cached_weight）与缓存写（cache_write_weight）各自独立成桶。
+  #   把含缓存的总输入塞进 input 会让缓存 Token 被计费两次。
+  #
+  #   生活化比喻：自己去图书馆借的书、图书馆送的书、
+  #   自己花钱复印入库的书——三笔账各算各的，不能合并成「借了多少书」。
   input_weight: 1
   output_weight: 1
+  # 缓存读（命中上游提示词缓存）权重，默认 0——读缓存很便宜，不重复计费。
   cached_weight: 0
+  # 缓存写（新建上游提示词缓存）权重，默认 0。
+  # 写缓存有真实上游成本（约输入价的 1.25 倍），
+  # 但额度管的是「用了多少模型能力」，成本由成本中心单独核算。
+  cache_write_weight: 0
+
+# 多部署路由规则（Fallback 与权重）
+#
+# 说明：
+#   - 路由规则由控制面按「逻辑模型 → 候选部署链」装配下发，
+#     端点 GET /api/v1/dataplane/route-rules，令牌与地址复用下方 telemetry 段；
+#   - 网关按「优先级分组 + 组内加权随机 + 失败降级」执行：
+#     首选部署失败时自动切到下一个候选，业务方无感；
+#   - fallback_enabled 关闭时不做降级——降级会产生额外上游调用，
+#     必须与额度幂等键的设计配套（attempt_id 区分尝试）。
+#
+# IMPORTANT: enabled 保持 true。
+#   关闭时网关退化为「路径前缀 → 单一上游」的静态路由，
+#   控制面上配置的多部署模型与 Fallback 策略全部空转。
+route_rules:
+  enabled: true
+  # 规则拉取间隔（秒）。
+  rules_poll_interval: 5
+  # 上游失败时降级到候选链的下一个部署。
+  fallback_enabled: true
 
 # TPM/RPM 策略限流（PRD 缺口 #9：控制面 policy_rules 下发 + 网关滑动窗口执行）
 #

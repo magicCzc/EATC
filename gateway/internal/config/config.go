@@ -227,10 +227,16 @@ type QuotaConfig struct {
 	InputWeight float64 `yaml:"input_weight"`
 	// OutputWeight 是输出 Token 的额度权重。
 	OutputWeight float64 `yaml:"output_weight"`
-	// CachedWeight 是缓存命中 Token 的额度权重。
+	// CachedWeight 是缓存命中（读缓存）Token 的额度权重。
 	//
 	// 说明：默认 0，缓存命中不应重复计费。
 	CachedWeight float64 `yaml:"cached_weight"`
+	// CacheWriteWeight 是缓存写入 Token 的额度权重。
+	//
+	// 说明：默认 0。写缓存有真实上游成本（约为输入价的 1.25 倍），
+	// 但额度管的是「用了多少模型能力」，不是「花了多少钱」，
+	// 两者由不同机制负责。需要精细计费的场景可按租户覆盖本权重。
+	CacheWriteWeight float64 `yaml:"cache_write_weight"`
 }
 
 // PolicyRulesConfig 是策略规则（TPM/RPM 限流）下发配置。
@@ -454,6 +460,7 @@ func Default() *Config {
 			InputWeight:        1,
 			OutputWeight:       1,
 			CachedWeight:       0,
+			CacheWriteWeight:   0,
 		},
 		PolicyRules: PolicyRulesConfig{
 			Enabled:   false,

@@ -99,6 +99,9 @@ func (r *TenantRule) EffectiveWeights(fallback CostWeights) CostWeights {
 	if r.Weights.Cached > 0 {
 		w.Cached = r.Weights.Cached
 	}
+	if r.Weights.CacheWrite > 0 {
+		w.CacheWrite = r.Weights.CacheWrite
+	}
 	return w
 }
 

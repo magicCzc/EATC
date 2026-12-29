@@ -92,12 +92,16 @@ type ingestEventItem struct {
 	AttemptCount int `json:"attempt_count"`
 	// MeasurementType 是测量类型：ACTUAL / ESTIMATED / UNKNOWN。
 	MeasurementType string `json:"measurement_type"`
-	// InputTokens 是输入 Token 数。
+	// InputTokens 是输入 Token 数（含缓存读与缓存写部分）。
 	InputTokens int64 `json:"input_tokens"`
 	// OutputTokens 是输出 Token 数。
 	OutputTokens int64 `json:"output_tokens"`
-	// CachedTokens 是缓存命中的输入 Token 数。
+	// CachedTokens 是缓存读（命中上游缓存）的输入 Token 数。
 	CachedTokens int64 `json:"cached_tokens"`
+	// CacheWriteTokens 是缓存写（新建上游缓存）的输入 Token 数。
+	CacheWriteTokens int64 `json:"cache_write_tokens"`
+	// ReasoningTokens 是推理 Token 数（已含在 OutputTokens 内）。
+	ReasoningTokens int64 `json:"reasoning_tokens"`
 	// OccurredAt 是事件发生时刻（RFC3339）。
 	OccurredAt string `json:"occurred_at"`
 }
@@ -208,7 +212,11 @@ func (item ingestEventItem) toStoreEvent() (*store.IngestEvent, error) {
 		InputTokens:     item.InputTokens,
 		OutputTokens:    item.OutputTokens,
 		CachedTokens:    item.CachedTokens,
-		OccurredAt:      occurredAt,
+		// IMPORTANT: 缓存写与推理 Token 是独立维度，
+		// 必须原样透传，缺失时按 0 处理（老版本网关不上报这两项）。
+		CacheWriteTokens: item.CacheWriteTokens,
+		ReasoningTokens:  item.ReasoningTokens,
+		OccurredAt:       occurredAt,
 	}, nil
 }
 
@@ -558,7 +566,7 @@ func (h *ingestHandler) handleListModelPrices(
 //   - model: [string] 模型标识
 //   - price_version: [int] 版本号，0 表示自动递增
 //   - price_unit: [string] 计价单位
-//   - input_price / output_price / cached_price: [float64] 单价，单位「分」
+//   - input_price / output_price / cached_price / cache_write_price: [float64] 单价，单位「分」
 //   - effective_from: [RFC3339] 生效时刻
 //   - currency: [string] 币种
 func (h *ingestHandler) handleUpsertModelPrice(
@@ -584,8 +592,13 @@ func (h *ingestHandler) handleUpsertModelPrice(
 		InputPrice float64 `json:"input_price"`
 		// OutputPrice 是输出单价。
 		OutputPrice float64 `json:"output_price"`
-		// CachedPrice 是缓存单价。
+		// CachedPrice 是缓存读单价。
 		CachedPrice float64 `json:"cached_price"`
+		// CacheWritePrice 是缓存写单价。
+		//
+		// NOTE: 通常约为输入价的 1.25 倍，
+		//	与缓存读价（≈0.1 倍）必须分开配置。
+		CacheWritePrice float64 `json:"cache_write_price"`
 		// EffectiveFrom 是生效时刻。
 		EffectiveFrom string `json:"effective_from"`
 		// Currency 是币种。
@@ -608,7 +621,8 @@ func (h *ingestHandler) handleUpsertModelPrice(
 			"model_slug 必填", requestID)
 		return
 	}
-	if req.InputPrice < 0 || req.OutputPrice < 0 || req.CachedPrice < 0 {
+	if req.InputPrice < 0 || req.OutputPrice < 0 ||
+		req.CachedPrice < 0 || req.CacheWritePrice < 0 {
 		writeError(w, http.StatusUnprocessableEntity, CodeInvalidParam,
 			"价格不能为负数", requestID)
 		return
@@ -626,14 +640,15 @@ func (h *ingestHandler) handleUpsertModelPrice(
 	}
 
 	price, err := h.db.UpsertModelPrice(r.Context(), &store.ModelPrice{
-		ModelSlug:     modelSlug,
-		PriceVersion:  req.PriceVersion,
-		PriceUnit:     req.PriceUnit,
-		InputPrice:    req.InputPrice,
-		OutputPrice:   req.OutputPrice,
-		CachedPrice:   req.CachedPrice,
-		EffectiveFrom: effectiveFrom,
-		Currency:      req.Currency,
+		ModelSlug:       modelSlug,
+		PriceVersion:    req.PriceVersion,
+		PriceUnit:       req.PriceUnit,
+		InputPrice:      req.InputPrice,
+		OutputPrice:     req.OutputPrice,
+		CachedPrice:     req.CachedPrice,
+		CacheWritePrice: req.CacheWritePrice,
+		EffectiveFrom:   effectiveFrom,
+		Currency:        req.Currency,
 	})
 	if err != nil {
 		writeError(w, http.StatusUnprocessableEntity, CodeInvalidParam,

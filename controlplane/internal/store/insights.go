@@ -18,8 +18,13 @@ type UsageSummary struct {
 	InputTokens int64 `json:"input_tokens"`
 	// OutputTokens 是输出 Token 总量。
 	OutputTokens int64 `json:"output_tokens"`
-	// CachedTokens 是缓存命中 Token 总量。
+	// CachedTokens 是缓存读（命中上游缓存）Token 总量。
 	CachedTokens int64 `json:"cached_tokens"`
+	// CacheWriteTokens 是缓存写（新建上游缓存）Token 总量。
+	//
+	// NOTE: 与 CachedTokens 分开统计，因为两者单价不同
+	//（读 ≈0.1 倍输入价，写 ≈1.25 倍输入价）。
+	CacheWriteTokens int64 `json:"cache_write_tokens"`
 	// TotalTokens 是 Token 总量。
 	TotalTokens int64 `json:"total_tokens"`
 	// ErrorCount 是失败请求数。
@@ -123,6 +128,7 @@ SELECT %s AS bucket,
        COALESCE(sum(u.input_tokens), 0) AS input_tokens,
        COALESCE(sum(u.output_tokens), 0) AS output_tokens,
        COALESCE(sum(u.cached_tokens), 0) AS cached_tokens,
+       COALESCE(sum(u.cache_write_tokens), 0) AS cache_write_tokens,
        COALESCE(round(avg(re.latency_ms)), 0) AS avg_latency_ms,
        COALESCE(round(percentile_cont(0.95)
            WITHIN GROUP (ORDER BY re.latency_ms)), 0) AS p95_latency_ms
@@ -151,6 +157,7 @@ LIMIT $7`
 		var u UsageSummary
 		if err := rows.Scan(&u.Bucket, &u.ModelSlug, &u.RequestCount,
 			&u.ErrorCount, &u.InputTokens, &u.OutputTokens, &u.CachedTokens,
+			&u.CacheWriteTokens,
 			&u.AvgLatencyMs, &u.P95LatencyMs); err != nil {
 			return nil, fmt.Errorf("扫描用量统计失败: %w", err)
 		}
