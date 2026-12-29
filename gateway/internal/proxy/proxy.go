@@ -455,6 +455,35 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	r = r.WithContext(context.WithValue(r.Context(), ctxKeyScope, scope))
 
+	// 2.1 入口请求体硬上限。
+	//
+	// 说明：
+	//
+	//	这是网关的「体重秤」——在请求体进入系统之前就拦住超重的，
+	//	而不是等它读完了才发现太大。
+	//
+	//	此前只有「降级重放上限」（10MB），它的语义是
+	//	「超过就不做快照、降级不可用」，
+	//	但请求体照样会被读完并转发给上游——
+	//	超大的请求体依然会占满内存与带宽。
+	//
+	//	位置在路由匹配之后、鉴权之前：
+	//	  - 超限请求是「格式非法」而非「无凭证」，
+	//	    不该返回 401 让调用方误以为 Key 有问题；
+	//	  - 超限请求不消耗任何鉴权与额度资源。
+	//
+	// IMPORTANT: 判定必须发生在「消耗任何资源」之前。
+	//   超限请求不消耗额度、不建立上游连接、不占上游并发名额。
+	//   单纯比较 Content-Length 头是拦不住 chunked 编码的
+	//   （长度未知，只能边读边判），故内部还包了一层 MaxBytesReader。
+	if limit := h.cfg.RequestLimits.MaxBodyBytes; limit > 0 {
+		actual, err := h.enforceRequestBodyLimit(w, r, limit)
+		if err != nil {
+			h.rejectOversizedBody(w, r, route, base, requestID, limit, actual)
+			return
+		}
+	}
+
 	// 2.2 入口强制鉴权（P4-2）。
 	//
 	// 说明：

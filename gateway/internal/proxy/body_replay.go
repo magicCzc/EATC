@@ -40,6 +40,8 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+
+	"github.com/magicCzc/EATC/gateway/internal/config"
 )
 
 // maxReplayBodyBytes 是允许缓存并重放的请求体上限（字节）。
@@ -48,7 +50,12 @@ import (
 //
 //	10MB 足以覆盖绝大多数推理请求（含图片 base64 编码的多模态请求），
 //	同时给单进程内存留出余量。超过上限的请求不参与降级重放。
-const maxReplayBodyBytes = 10 << 20
+//
+// IMPORTANT: 它同时是「入口硬上限」的下界（见 config.MinReplayBodyBytes）——
+//
+//	入口上限低于此值时，通过入口的请求反而拿不到快照，
+//	降级能力被静默削弱。两个数值必须保持同一来源，不能各写一份。
+const maxReplayBodyBytes = config.MinReplayBodyBytes
 
 // bodySnapshot 是一次请求的请求体快照。
 //

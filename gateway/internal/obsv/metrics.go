@@ -73,6 +73,14 @@ type Metrics struct {
 	//	降级是「换一个上游重新路由」。
 	//	混在一个指标里，运维无法判断上游质量。
 	retryTotal *prometheus.CounterVec
+	// requestTooLarge 统计因请求体超过入口硬上限而被拒绝的请求数。
+	//
+	// WHY 需要独立指标：
+	//	这是「有人在用超大请求体打网关」的唯一证据。
+	//	数值持续大于 0 说明要么是业务方误传了大文件，
+	//	要么是有人在试探网关的内存承受力——
+	//	两种情况的处置方式完全不同（前者找调用方，后者要加防护）。
+	requestTooLarge *prometheus.CounterVec
 	// tokenUsage 统计 Token 消耗量。
 	//
 	// NOTE: direction 标签区分输入/输出，用 prometheus rate() 即可算出消耗速率。
@@ -177,6 +185,13 @@ func New() *Metrics {
 			prometheus.CounterOpts{
 				Name: "eatc_gateway_retry_total",
 				Help: "上游重试的累计次数（同一上游再次尝试）",
+			},
+			[]string{"upstream"},
+		),
+		requestTooLarge: prometheus.NewCounterVec(
+			prometheus.CounterOpts{
+				Name: "eatc_gateway_request_too_large_total",
+				Help: "因请求体超过入口硬上限而被拒绝的累计次数",
 			},
 			[]string{"upstream"},
 		),
@@ -421,6 +436,19 @@ func (m *Metrics) IncCircuitOpen(upstream string) {
 //	这个指标是判断「重试是否值得」的量化依据。
 func (m *Metrics) IncRetry(upstream string) {
 	m.retryTotal.WithLabelValues(upstream).Inc()
+}
+
+// IncRequestTooLarge 记录一次因请求体超限被拒绝的请求。
+//
+// 参数说明：
+// - upstream: [string] 上游名称
+//
+// 说明：
+//
+//	超限请求在入口就被拦下，没有转发给上游，
+//	因此它不计入上游的失败统计（那会误伤上游的健康度）。
+func (m *Metrics) IncRequestTooLarge(upstream string) {
+	m.requestTooLarge.WithLabelValues(upstream).Inc()
 }
 
 // IncQuotaExceeded 记录一次因额度不足被拒绝的请求。

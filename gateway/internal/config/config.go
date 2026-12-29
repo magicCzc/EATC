@@ -13,6 +13,18 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// MinReplayBodyBytes 是降级重放所需的最小请求体上限（字节）。
+//
+// 说明：
+//
+//	降级重放要求把请求体完整缓存下来（供后续候选上游重放）。
+//	入口硬上限若低于这个值，就会出现「能通过入口却拿不到快照」的
+//	请求体——降级能力被静默削弱。
+//
+//	该常量是「入口上限」与「降级重放」两个能力的契约边界，
+//	放在配置包是因为它同时约束配置校验与运行期行为。
+const MinReplayBodyBytes = 10 << 20
+
 // Config 是网关的完整配置。
 type Config struct {
 	Server         ServerConfig         `yaml:"server"`
@@ -58,6 +70,13 @@ type Config struct {
 	Telemetry TelemetryConfig `yaml:"telemetry"`
 	// ResponseCache 是精确键响应缓存配置（P2-2）。
 	ResponseCache ResponseCacheConfig `yaml:"response_cache"`
+	// RequestLimits 是入口请求体硬上限配置。
+	//
+	// 说明：
+	//
+	//	这是网关的「体重秤」——在请求体进入系统之前就拦住超重的，
+	//	而不是等它读完了才发现太大。
+	RequestLimits RequestLimitsConfig `yaml:"request_limits"`
 
 	// configDir 是配置文件所在目录（绝对路径），
 	// 用于把配置里的相对路径解析成与进程 cwd 无关的绝对路径。
@@ -326,6 +345,31 @@ type RouteRulesConfig struct {
 	FallbackEnabled bool `yaml:"fallback_enabled"`
 }
 
+// RequestLimitsConfig 是入口请求体硬上限配置。
+//
+// 说明：
+//
+//	此前只有「降级重放上限」（10MB）——
+//	它的语义是「超过就不做快照、降级不可用」，
+//	但请求体照样会被读完并转发给上游，
+//	也就是说超大的请求体依然会占满内存与带宽。
+//
+//	本配置提供真正的入口硬上限：
+//	超过上限的请求在入口就被拒绝（413），
+//	不会读到内存里、不会转发给上游、不消耗额度。
+type RequestLimitsConfig struct {
+	// MaxBodyBytes 是允许的请求体最大字节数。
+	//
+	// 说明：
+	//
+	//	取值必须 >= 降级重放上限（10MB），
+	//	否则会出现「小于入口上限但大于重放上限」的请求体，
+	//	它们能通过入口却拿不到快照，降级能力被静默削弱。
+	//
+	//	0 表示不限制（不推荐：失去了入口防护的意义）。
+	MaxBodyBytes int64 `yaml:"max_body_bytes"`
+}
+
 // RetryConfig 是重试与退避配置。
 //
 // 说明：
@@ -584,6 +628,11 @@ func Default() *Config {
 			TotalBudget:     5 * time.Second,
 			RetryableStatus: []int{502, 503, 504},
 		},
+		RequestLimits: RequestLimitsConfig{
+			// 32MB 覆盖绝大多数推理请求（含图片 base64 的多模态请求），
+			// 同时给单进程内存留出余量。
+			MaxBodyBytes: 32 << 20,
+		},
 		CredentialAuth: CredentialAuthConfig{
 			Enabled:             false,
 			CatalogPollInterval: 5,
@@ -763,6 +812,21 @@ func (c *Config) Validate() error {
 		if c.Retry.MaxAttempts < 2 {
 			return fmt.Errorf("retry.enabled 为 true 时 max_attempts 至少为 2")
 		}
+	}
+
+	// 入口请求体上限校验：不得低于降级重放上限。
+	//
+	// WHY 报配置错误而不是静默接受：
+	//	入口上限低于重放上限时，会出现「小于入口上限但大于重放上限」
+	//	的请求体——它们能通过入口，却拿不到请求体快照，
+	//	降级能力被静默削弱（用户以为配了降级，实际某些请求用不上）。
+	//	这类问题从行为上极难察觉，只能在配置期拦住。
+	if c.RequestLimits.MaxBodyBytes > 0 &&
+		c.RequestLimits.MaxBodyBytes < MinReplayBodyBytes {
+		return fmt.Errorf(
+			"request_limits.max_body_bytes (%d) 不得小于降级重放上限 (%d)",
+			c.RequestLimits.MaxBodyBytes, MinReplayBodyBytes,
+		)
 	}
 	return nil
 }
