@@ -415,6 +415,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// IMPORTANT: 上报是「尽力而为」的观测行为，
 	// 绝不能因为上报失败而影响业务响应，因此这里只组装不发送。
 	base := h.newBaseEvent(ids, traceCtx.TraceID, start)
+	// 端点类别：由请求路径判定，是贯穿全链路的公共维度。
+	//
+	// WHY 放在基线上：
+	//	基线会被所有后续事件继承（含重试产生的失败尝试），
+	//	放在这里保证每一条遥测都带同一类别。
+	base.Class = deriveClass(r.URL.Path)
 
 	// 2.0 解析智能体身份声明（P4-7）。
 	//
@@ -836,7 +842,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var resolved *resolvedPolicy
 	var quotaRemaining int64 = -1
 	if h.quota != nil {
-		resolved = h.quota.policyFor(ids.Consumer, deriveClass(r.URL.Path))
+		// 复用基线上的端点类别，保证额度分桶与遥测上报口径一致。
+		//
+		// IMPORTANT: 不能在这里重新调用 deriveClass——
+		//	两次判定理论上结果相同，但一旦将来判定规则加入
+		//	「按请求体内容细分」这类有状态逻辑，
+		//	两处分别调用就会算出不同类别，
+		//	账目与观测会对不上。
+		resolved = h.quota.policyFor(ids.Consumer, base.Class)
 		estimated := h.estimateReserveCost(r)
 		reserveRes, err := h.quota.reserve(r.Context(), resolved, ids.IdempotencyKey, estimated)
 		if err != nil {

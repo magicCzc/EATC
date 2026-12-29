@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"strings"
 
 	"github.com/magicCzc/EATC/gateway/internal/obsv"
 	"github.com/magicCzc/EATC/gateway/internal/quota"
@@ -425,32 +424,4 @@ func (g *quotaGuard) writeQuotaExceeded(w http.ResponseWriter, requestID string)
 	w.Header().Set("Retry-After", "1")
 	writeOpenAIError(w, http.StatusTooManyRequests, errTypeRateLimit,
 		"insufficient_quota", "额度不足，请稍后重试或联系管理员提额", requestID)
-}
-
-// deriveClass 从请求路径推断请求类别。
-//
-// 参数说明：
-//   - path: [string] 请求 URL 路径
-//
-// 返回说明：
-//   - [string] 类别：chat / embedding / rerank / batch / other
-//
-// 说明：
-//
-//	OpenAI 兼容接口的类别由路径决定，
-//	这比从请求体猜更可靠（embedding 请求体没有 chat 字段可依）。
-func deriveClass(path string) string {
-	p := strings.ToLower(path)
-	switch {
-	case strings.Contains(p, "/embeddings"):
-		return "embedding"
-	case strings.Contains(p, "/rerank"):
-		return "rerank"
-	case strings.Contains(p, "/batches"):
-		return "batch"
-	case strings.Contains(p, "/chat/completions"), strings.Contains(p, "/completions"):
-		return "chat"
-	default:
-		return "other"
-	}
 }

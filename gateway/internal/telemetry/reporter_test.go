@@ -92,6 +92,69 @@ func TestReporterMissingToken(t *testing.T) {
 }
 
 // TestReporterSendsBatch 验证事件被正确批量发送到控制面。
+// TestReporterIncludesEndpointClass 验证端点类别进入上报报文。
+//
+// WHY 这条断言重要：
+//
+//	端点类别是控制面「按端点统计成本」的唯一依据。
+//	如果 JSON 标签写错或字段遗漏，
+//	控制面会收到空类别并归到 other——
+//	表面正常，实际多模态业务的账全归到了对话桶。
+//
+// 使用示例：
+//
+//	go test -run TestReporterIncludesEndpointClass ./internal/telemetry/
+func TestReporterIncludesEndpointClass(t *testing.T) {
+	var mu sync.Mutex
+	var gotClass string
+	srv := httptest.NewServer(http.HandlerFunc(
+		func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			var payload struct {
+				Events []struct {
+					Class string `json:"class"`
+				} `json:"events"`
+			}
+			_ = json.Unmarshal(body, &payload)
+			mu.Lock()
+			if len(payload.Events) > 0 {
+				gotClass = payload.Events[0].Class
+			}
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"code":0}`))
+		}))
+	defer srv.Close()
+
+	rep := New(Options{
+		Enabled:         true,
+		ControlPlaneURL: srv.URL,
+		ServiceToken:    "secret-token",
+		BatchSize:       1,
+		FlushInterval:   100 * time.Millisecond,
+	}, newTestLogger(t))
+
+	rep.Report(Event{
+		RequestID:       "req-class",
+		AttemptID:       "att-class",
+		Model:           "eatc-image",
+		Class:           "image",
+		Status:          StatusSuccess,
+		HTTPStatus:      200,
+		MeasurementType: MeasurementActual,
+		InputTokens:     10,
+	})
+
+	time.Sleep(400 * time.Millisecond)
+	_ = rep.Close()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if gotClass != "image" {
+		t.Fatalf("上报报文中的端点类别 = %q，期望 image", gotClass)
+	}
+}
+
 func TestReporterSendsBatch(t *testing.T) {
 	type received struct {
 		// Events 是收到的���件列表。

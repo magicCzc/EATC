@@ -68,6 +68,17 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/models", handleModels)
 	mux.HandleFunc("/v1/chat/completions", handleChatCompletions)
+	// 多模态端点：用于验证端点分类能力。
+	//
+	// WHY 需要它们：
+	//	网关按请求路径判定端点类别（chat/embedding/image/audio/moderation），
+	//	没有这些端点就验证不了「图像/音频/审核请求被正确归类」，
+	//	端点分类能力只能停留在「看起来对」的层面。
+	mux.HandleFunc("/v1/embeddings", handleEmbeddings)
+	mux.HandleFunc("/v1/images/generations", handleImageGenerations)
+	mux.HandleFunc("/v1/audio/speech", handleAudioSpeech)
+	mux.HandleFunc("/v1/audio/transcriptions", handleAudioTranscriptions)
+	mux.HandleFunc("/v1/moderations", handleModerations)
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		fmt.Fprint(w, `{"status":"ok"}`)
@@ -434,4 +445,195 @@ func estimateTokensText(text string) int {
 	}
 	n := len([]rune(text))/4 + 1
 	return n
+}
+
+// ============================================================
+// 多模态端点
+//
+// WHY 单独一节：
+//	网关按请求路径判定端点类别，
+//	这些端点是「分类是否正确」的可观测载体。
+//	没有它们，端点分类就只能靠读代码确认，无法端到端验证。
+// ============================================================
+
+// handleEmbeddings 返回向量嵌入响应。
+//
+// 参数说明：
+// - w: [http.ResponseWriter] 响应写入器
+// - r: [*http.Request] 请求
+//
+// 说明：
+//
+//	usage 里只报 prompt_tokens（嵌入没有输出 Token），
+//	与 OpenAI 的 embeddings 响应结构一致。
+func handleEmbeddings(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Model string `json:"model"`
+		Input string `json:"input"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": map[string]any{
+				"message": fmt.Sprintf("请求体解析失败: %v", err),
+				"type":    "invalid_request_error",
+			},
+		})
+		return
+	}
+
+	promptTokens := estimateTokensText(req.Input)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"object": "list",
+		"model":  req.Model,
+		"data": []map[string]any{
+			{"object": "embedding", "index": 0, "embedding": []float64{0.1, 0.2, 0.3}},
+		},
+		"usage": map[string]any{
+			"prompt_tokens": promptTokens,
+			"total_tokens":  promptTokens,
+		},
+	})
+}
+
+// handleImageGenerations 返回图像生成响应。
+//
+// 参数说明：
+// - w: [http.ResponseWriter] 响应写入器
+// - r: [*http.Request] 请求
+//
+// 说明：
+//
+//	图像生成没有 Token 计量口径（按张计费），
+//	因此响应里不带 usage——
+//	这正好验证网关在无 usage 时会走「估算」而非「漏记」。
+func handleImageGenerations(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Model  string `json:"model"`
+		Prompt string `json:"prompt"`
+		N      int    `json:"n"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": map[string]any{
+				"message": fmt.Sprintf("请求体解析失败: %v", err),
+				"type":    "invalid_request_error",
+			},
+		})
+		return
+	}
+
+	n := req.N
+	if n <= 0 {
+		n = 1
+	}
+	data := make([]map[string]any, 0, n)
+	for i := 0; i < n; i++ {
+		data = append(data, map[string]any{
+			"url": fmt.Sprintf("https://mock.local/image-%d.png", i),
+		})
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"created": time.Now().Unix(),
+		"model":   req.Model,
+		"data":    data,
+	})
+}
+
+// handleAudioSpeech 返回语音合成响应。
+//
+// 参数说明：
+// - w: [http.ResponseWriter] 响应写入器
+// - r: [*http.Request] 请求
+//
+// 说明：
+//
+//	返回二进制音频而非 JSON——
+//	音频合成的响应体是音频流，这与其它端点都不同，
+//	需要验证网关不会试图把响应体当 JSON 解析。
+func handleAudioSpeech(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Model string `json:"model"`
+		Input string `json:"input"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": map[string]any{
+				"message": fmt.Sprintf("请求体解析失败: %v", err),
+				"type":    "invalid_request_error",
+			},
+		})
+		return
+	}
+
+	w.Header().Set("Content-Type", "audio/mpeg")
+	w.WriteHeader(http.StatusOK)
+	// 返回一小段伪音频字节，足够验证透传链路。
+	_, _ = w.Write([]byte("MOCK-AUDIO-DATA"))
+}
+
+// handleAudioTranscriptions 返回语音识别响应。
+//
+// 参数说明：
+// - w: [http.ResponseWriter] 响应写入器
+// - r: [*http.Request] 请求
+//
+// 说明：
+//
+//	语音识别是 multipart/form-data 上传（不是 JSON），
+//	需要验证网关的请求体处理对 multipart 同样成立。
+func handleAudioTranscriptions(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		// 非 multipart 请求也允许按普通表单处理。
+		_ = r.ParseForm()
+	}
+
+	model := r.FormValue("model")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"text":  "这是协议测试桩返回的固定转写文本。",
+		"model": model,
+		"usage": map[string]any{
+			// 音频按秒计费，这里用 token 字段承载时长以便观测。
+			"prompt_tokens": 10,
+			"total_tokens":  10,
+		},
+	})
+}
+
+// handleModerations 返回内容审核响应。
+//
+// 参数说明：
+// - w: [http.ResponseWriter] 响应写入器
+// - r: [*http.Request] 请求
+//
+// 说明：
+//
+//	审核结果是平台的合规义务，
+//	默认判定为「安全」，用于验证审核端点的分类与透传。
+func handleModerations(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Model string `json:"model"`
+		Input string `json:"input"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": map[string]any{
+				"message": fmt.Sprintf("请求体解析失败: %v", err),
+				"type":    "invalid_request_error",
+			},
+		})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id":    fmt.Sprintf("modr-mock-%d", time.Now().UnixNano()),
+		"model": req.Model,
+		"results": []map[string]any{
+			{
+				"flagged":         false,
+				"categories":      map[string]any{},
+				"category_scores": map[string]any{},
+			},
+		},
+	})
 }

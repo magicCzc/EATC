@@ -118,6 +118,19 @@ type Event struct {
 	// Model 是模型标识（模型名映射后的目标模型）。
 	Model string `json:"model"`
 
+	// Class 是端点类别：chat / embedding / rerank / batch /
+	// image / audio / moderation / other。
+	//
+	// WHY 需要这个维度：
+	//	不同端点的资源消耗与计费口径完全不同——
+	//	对话按 Token、图像按张、音频按秒。
+	//	没有这一维度，「上周图像生成花了多少钱」
+	//	「多模态端点的成功率是多少」都无法回答。
+	//
+	// NOTE: 取值必须与控制面 dataplaneClasses 一致，
+	//	否则控制面按类别展开预算链时会漏掉新类别。
+	Class string `json:"class"`
+
 	// Provider 是供应商标识。
 	Provider string `json:"provider"`
 

@@ -74,6 +74,17 @@ type ingestEventItem struct {
 	AgentSlug string `json:"agent_slug"`
 	// Model 是模型标识。
 	Model string `json:"model"`
+	// Class 是端点类别：chat / embedding / rerank / batch /
+	// image / audio / moderation / other。
+	//
+	// WHY 需要这个维度：
+	//	不同端点的计费口径完全不同——
+	//	对话按 Token、图像按张、音频按秒。
+	//	没有这一维度就无法回答「图像业务花了多少钱」。
+	//
+	// NOTE: 可为空（老版本数据面未上报），
+	//	落库时归入 "other"，不丢事件。
+	Class string `json:"class"`
 	// Provider 是供应商标识。
 	Provider string `json:"provider"`
 	// Deployment 是部署名。
@@ -194,12 +205,14 @@ func (item ingestEventItem) toStoreEvent() (*store.IngestEvent, error) {
 	}
 
 	return &store.IngestEvent{
-		RequestID:       strings.TrimSpace(item.RequestID),
-		TraceID:         strings.TrimSpace(item.TraceID),
-		AttemptID:       strings.TrimSpace(item.AttemptID),
-		ConsumerHash:    strings.TrimSpace(item.Consumer),
-		AgentSlug:       strings.TrimSpace(item.AgentSlug),
-		ModelSlug:       strings.TrimSpace(item.Model),
+		RequestID:    strings.TrimSpace(item.RequestID),
+		TraceID:      strings.TrimSpace(item.TraceID),
+		AttemptID:    strings.TrimSpace(item.AttemptID),
+		ConsumerHash: strings.TrimSpace(item.Consumer),
+		AgentSlug:    strings.TrimSpace(item.AgentSlug),
+		ModelSlug:    strings.TrimSpace(item.Model),
+		// 端点类别：空值归入 other，兼容不上报该字段的老版本数据面。
+		EndpointClass:   store.NormalizeEndpointClass(item.Class),
 		ProviderSlug:    strings.TrimSpace(item.Provider),
 		DeploymentName:  strings.TrimSpace(item.Deployment),
 		Status:          strings.TrimSpace(item.Status),

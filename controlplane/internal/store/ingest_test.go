@@ -165,6 +165,107 @@ func TestCredentialPrefixIsDistinguishable(t *testing.T) {
 //   - 事件落库后 request_events / usage_records / cost_records 都有数据
 //   - 事件按凭证哈希归属到正确的企业
 //   - 成本按当时生效的价格版本核算
+//
+// TestIngestEventsPersistsEndpointClass 验证端点类别落库到请求事件与用量记录。
+//
+// 覆盖内容：
+//   - 图像类请求的类别被写入两张表；
+//   - 未上报类别的老版本数据面归入 other 而非空值。
+//
+// WHY 这条断言重要：
+//
+//	端点类别是「按端点统计成本」的唯一依据。
+//	它如果没落进数据库，运维问「图像业务花了多少钱」
+//	得到的会是 0——而且系统看起来一切正常。
+//
+// 使用示例：
+//
+//	go test -run TestIngestEventsPersistsEndpointClass ./internal/store/
+func TestIngestEventsPersistsEndpointClass(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+
+	suffix := strconv.FormatInt(time.Now().UnixNano(), 10)
+
+	tenant, err := db.CreateTenant(ctx, "ecls-"+suffix,
+		"端点类别测试企业", "用于端点类别落库测试")
+	if err != nil {
+		t.Fatalf("创建企业失败: %v", err)
+	}
+	appID := createTestApp(t, db, tenant.ID, suffix, "ecls")
+	_, plaintext, err := db.IssueCredential(ctx, tenant.ID, appID, "类别凭证", nil)
+	if err != nil {
+		t.Fatalf("签发凭证失败: %v", err)
+	}
+
+	now := time.Now()
+	// 第一条：显式上报图像类。
+	// 第二条：不上报类别（模拟老版本数据面）。
+	_, err = db.IngestEvents(ctx, []IngestEvent{
+		{
+			RequestID:       "ecls-req-img-" + suffix,
+			AttemptID:       "ecls-att-img-" + suffix,
+			ConsumerHash:    consumerHash("Bearer " + plaintext),
+			ModelSlug:       "ecls-model-" + suffix,
+			EndpointClass:   "image",
+			Status:          "success",
+			HTTPStatus:      200,
+			MeasurementType: "ACTUAL",
+			InputTokens:     100,
+			OccurredAt:      now,
+		},
+		{
+			RequestID:       "ecls-req-legacy-" + suffix,
+			AttemptID:       "ecls-att-legacy-" + suffix,
+			ConsumerHash:    consumerHash("Bearer " + plaintext),
+			ModelSlug:       "ecls-model-" + suffix,
+			EndpointClass:   "",
+			Status:          "success",
+			HTTPStatus:      200,
+			MeasurementType: "ACTUAL",
+			InputTokens:     100,
+			OccurredAt:      now,
+		},
+	})
+	if err != nil {
+		t.Fatalf("摄取事件失败: %v", err)
+	}
+
+	// 断言：请求事件表里的类别。
+	var eventClass string
+	if err := db.pool.QueryRow(ctx,
+		`SELECT endpoint_class FROM request_events WHERE request_id = $1`,
+		"ecls-req-img-"+suffix).Scan(&eventClass); err != nil {
+		t.Fatalf("查询请求事件失败: %v", err)
+	}
+	if eventClass != "image" {
+		t.Errorf("请求事件端点类别 = %q，期望 image", eventClass)
+	}
+
+	// 断言：用量记录表里的类别。
+	var usageClass string
+	if err := db.pool.QueryRow(ctx,
+		`SELECT endpoint_class FROM usage_records WHERE attempt_id = $1`,
+		"ecls-att-img-"+suffix).Scan(&usageClass); err != nil {
+		t.Fatalf("查询用量记录失败: %v", err)
+	}
+	if usageClass != "image" {
+		t.Errorf("用量记录端点类别 = %q，期望 image", usageClass)
+	}
+
+	// 断言：老版本数据面上报的空类别归入 other 而非空字符串。
+	var legacyClass string
+	if err := db.pool.QueryRow(ctx,
+		`SELECT endpoint_class FROM request_events WHERE request_id = $1`,
+		"ecls-req-legacy-"+suffix).Scan(&legacyClass); err != nil {
+		t.Fatalf("查询老版本事件失败: %v", err)
+	}
+	if legacyClass != "other" {
+		t.Errorf("老版本数据的端点类别 = %q，期望 other", legacyClass)
+	}
+}
+
+// TestIngestEventsWritesThreeTables 验证摄取事件写入三张表。
 func TestIngestEventsWritesThreeTables(t *testing.T) {
 	db := openTestDB(t)
 	ctx := context.Background()

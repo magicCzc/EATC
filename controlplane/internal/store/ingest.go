@@ -53,6 +53,13 @@ type IngestEvent struct {
 	AgentSlug string
 	// ModelSlug 是模型标识。
 	ModelSlug string
+	// EndpointClass 是端点类别：chat / embedding / rerank / batch /
+	// image / audio / moderation / other。
+	//
+	// WHY 需要这个维度：
+	//	不同端点的计费口径不同（对话按 Token、图像按张、音频按秒），
+	//	没有这一维度就无法按端点统计成本与用量。
+	EndpointClass string
 	// ProviderSlug 是供应商标识，可为空。
 	ProviderSlug string
 	// DeploymentName 是部署名，可为空。
@@ -347,20 +354,26 @@ func (d *DB) writeUsageRecord(
 		ev.ReasoningTokens = 0
 	}
 
+	// IMPORTANT: 端点类别在存储层再次归一化。
+	//	入库是最后一道闸门，不能假设上游已归一化——
+	//	空值会直接撞上数据库的 CHECK 约束，导致整条事件被拒。
+	endpointClass := NormalizeEndpointClass(ev.EndpointClass)
+
 	const insert = `
 INSERT INTO usage_records (
-    request_id, attempt_id, tenant_id, model_slug,
+    request_id, attempt_id, tenant_id, model_slug, endpoint_class,
     provider_slug, deployment_name, measurement_type,
     input_tokens, output_tokens, cached_tokens,
     cache_write_tokens, reasoning_tokens, latency_ms,
     http_status, error_code, occurred_at
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
 ON CONFLICT (attempt_id) DO NOTHING
 RETURNING id`
 
 	var id int64
 	err := d.pool.QueryRow(ctx, insert,
 		ev.RequestID, ev.AttemptID, nullableID(tenantID), ev.ModelSlug,
+		endpointClass,
 		ev.ProviderSlug, ev.DeploymentName, measurement,
 		ev.InputTokens, ev.OutputTokens, ev.CachedTokens,
 		ev.CacheWriteTokens, ev.ReasoningTokens,
@@ -409,15 +422,20 @@ func (d *DB) writeRequestEvent(
 		subjectType = "application"
 	}
 
+	// IMPORTANT: 端点类别在存储层再次归一化。
+	//	入库是最后一道闸门，不能假设上游已归一化——
+	//	空值会直接撞上数据库的 CHECK 约束，导致整条事件被拒。
+	endpointClass := NormalizeEndpointClass(ev.EndpointClass)
+
 	// IMPORTANT: 用 UPSERT 而非 INSERT。
 	// 同一 request_id 可能因重试或多组件上报而多次到达，
 	// 唯一约束保证只有一行，冲突时更新为「更完整」的那份信息。
 	const upsert = `
 INSERT INTO request_events (
     request_id, trace_id, tenant_id, subject_type, subject_id,
-    model_slug, attempt_count, status, http_status,
+    model_slug, endpoint_class, attempt_count, status, http_status,
     latency_ms, ttft_ms, error_code, occurred_at
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 ON CONFLICT (request_id) DO UPDATE SET
     attempt_count = GREATEST(request_events.attempt_count, EXCLUDED.attempt_count),
     status        = EXCLUDED.status,
@@ -427,6 +445,9 @@ ON CONFLICT (request_id) DO UPDATE SET
     error_code    = EXCLUDED.error_code,
     model_slug    = CASE WHEN EXCLUDED.model_slug <> ''
                          THEN EXCLUDED.model_slug ELSE request_events.model_slug END,
+    endpoint_class = CASE WHEN EXCLUDED.endpoint_class <> ''
+                          THEN EXCLUDED.endpoint_class
+                          ELSE request_events.endpoint_class END,
     tenant_id     = COALESCE(EXCLUDED.tenant_id, request_events.tenant_id),
     subject_id    = GREATEST(request_events.subject_id, EXCLUDED.subject_id),
     subject_type  = CASE WHEN EXCLUDED.subject_type <> ''
@@ -436,7 +457,7 @@ ON CONFLICT (request_id) DO UPDATE SET
 
 	_, err := d.pool.Exec(ctx, upsert,
 		ev.RequestID, ev.TraceID, nullableID(tenantID), subjectType, subjectID,
-		ev.ModelSlug, attemptCount, status, ev.HTTPStatus,
+		ev.ModelSlug, endpointClass, attemptCount, status, ev.HTTPStatus,
 		ev.LatencyMs, ev.TTFTMs, ev.ErrorCode, ev.OccurredAt,
 	)
 	if err != nil {

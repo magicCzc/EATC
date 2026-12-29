@@ -34,7 +34,19 @@ import (
 // 任何一侧改动哈希算法或输入形态都会让规则静默失配。
 
 // dataplaneClasses 是下发的请求类别全集，与数据面 deriveClass 对齐。
-var dataplaneClasses = []string{"chat", "embedding", "rerank", "batch", "other"}
+//
+// IMPORTANT: 该枚举必须与数据面 gateway/internal/proxy/endpoint_class.go
+// 的类别常量严格一致。
+// 任一侧新增类别而另一侧漏改，新类别会拿不到预算链，
+// 静默回退到「无限制」——配置看起来正常，实际已经失控。
+//
+// 该类别全集同时是端点分类能力的「契约锚点」：
+// 数据面按请求路径判定类别，控制面按该枚举展开预算链，
+// 两侧由此对齐。
+var dataplaneClasses = []string{
+	"chat", "embedding", "rerank", "batch",
+	"image", "audio", "moderation", "other",
+}
 
 // DataplaneBucket 是规则链上的单个预算桶。
 type DataplaneBucket struct {

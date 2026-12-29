@@ -85,13 +85,20 @@ var allowedProviderTypes = map[string]bool{
 }
 
 // 模型类型白名单。
+//
+// 说明：
+//
+//	必须与网关 endpoint_class.go 的类别常量对齐——
+//	模型被登记为审核类，动态分类也应归到 moderation，
+//	否则两套口径会互相矛盾。
 var allowedModelTypes = map[string]bool{
-	"chat":      true,
-	"embedding": true,
-	"rerank":    true,
-	"image":     true,
-	"audio":     true,
-	"other":     true,
+	"chat":       true,
+	"embedding":  true,
+	"rerank":     true,
+	"image":      true,
+	"audio":      true,
+	"moderation": true,
+	"other":      true,
 }
 
 // 目录资源的合法状态。
