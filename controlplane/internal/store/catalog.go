@@ -10,6 +10,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 )
 
@@ -103,6 +104,7 @@ func (d *DB) DeleteProvider(ctx context.Context, id int64) error {
 //   - name: [string] 显示名
 //   - modelType: [string] 模型类型：chat/embedding/rerank/image/audio/other
 //   - description: [string] 描述
+//   - capabilities: [map[string]any] 模型能力参数，nil 表示不声明能力
 //
 // 返回说明：
 //   - [*Model] 创建后的模型
@@ -110,17 +112,34 @@ func (d *DB) DeleteProvider(ctx context.Context, id int64) error {
 func (d *DB) CreateModel(
 	ctx context.Context,
 	slug, name, modelType, description string,
+	capabilities map[string]any,
 ) (*Model, error) {
+	// 能力参数统一存成 JSONB。
+	// nil 归一成空对象，避免库里出现 SQL NULL 导致读回时类型不一致。
+	caps, err := json.Marshal(capabilities)
+	if err != nil {
+		return nil, fmt.Errorf("序列化模型能力参数失败: %w", err)
+	}
+	if len(caps) == 0 || string(caps) == "null" {
+		caps = []byte("{}")
+	}
 	const q = `
-		INSERT INTO models (slug, name, model_type, description)
-		VALUES ($1, $2, $3, $4)
-		RETURNING id, slug, name, model_type, status, description`
+		INSERT INTO models (slug, name, model_type, description, capabilities)
+		VALUES ($1, $2, $3, $4, $5)
+		RETURNING id, slug, name, model_type, status, description, capabilities`
 	m := &Model{}
-	err := d.pool.QueryRow(ctx, q, slug, name, modelType, description).Scan(
+	var capsRaw []byte
+	err = d.pool.QueryRow(ctx, q, slug, name, modelType, description, caps).Scan(
 		&m.ID, &m.Slug, &m.Name, &m.ModelType,
-		&m.Status, &m.Description)
+		&m.Status, &m.Description, &capsRaw)
 	if err != nil {
 		return nil, wrapWriteError(err, "创建模型失败")
+	}
+	m.Capabilities = map[string]any{}
+	if len(capsRaw) > 0 {
+		if err := json.Unmarshal(capsRaw, &m.Capabilities); err != nil {
+			return nil, fmt.Errorf("解析模型能力参数失败: %w", err)
+		}
 	}
 	return m, nil
 }
@@ -134,6 +153,7 @@ func (d *DB) CreateModel(
 //   - modelType: [string] 模型类型
 //   - status: [string] 状态：active/disabled
 //   - description: [string] 描述
+//   - capabilities: [map[string]any] 模型能力参数，nil 表示清空能力声明
 //
 // 返回说明：
 //   - [*Model] 更新后的模型
@@ -142,19 +162,35 @@ func (d *DB) UpdateModel(
 	ctx context.Context,
 	id int64,
 	name, modelType, status, description string,
+	capabilities map[string]any,
 ) (*Model, error) {
+	// 同 CreateModel：nil 归一成空对象，语义是「清空能力声明」。
+	caps, err := json.Marshal(capabilities)
+	if err != nil {
+		return nil, fmt.Errorf("序列化模型能力参数失败: %w", err)
+	}
+	if len(caps) == 0 || string(caps) == "null" {
+		caps = []byte("{}")
+	}
 	const q = `
 		UPDATE models
 		SET name = $2, model_type = $3, status = $4,
-		    description = $5, updated_at = now()
+		    description = $5, capabilities = $6, updated_at = now()
 		WHERE id = $1
-		RETURNING id, slug, name, model_type, status, description`
+		RETURNING id, slug, name, model_type, status, description, capabilities`
 	m := &Model{}
-	err := d.pool.QueryRow(ctx, q, id, name, modelType, status, description).
+	var capsRaw []byte
+	err = d.pool.QueryRow(ctx, q, id, name, modelType, status, description, caps).
 		Scan(&m.ID, &m.Slug, &m.Name, &m.ModelType,
-			&m.Status, &m.Description)
+			&m.Status, &m.Description, &capsRaw)
 	if err != nil {
 		return nil, wrapWriteError(err, "更新模型失败")
+	}
+	m.Capabilities = map[string]any{}
+	if len(capsRaw) > 0 {
+		if err := json.Unmarshal(capsRaw, &m.Capabilities); err != nil {
+			return nil, fmt.Errorf("解析模型能力参数失败: %w", err)
+		}
 	}
 	return m, nil
 }
@@ -185,6 +221,7 @@ func (d *DB) DeleteModel(ctx context.Context, id int64) error {
 //   - upstreamModel: [string] 上游真实模型名
 //   - priority: [int] 优先级，越小越优先
 //   - weight: [int] 同优先级下的权重，必须大于 0
+//   - tenantID: [int64] 归属租户，0 表示全局共享部署
 //
 // 返回说明：
 //   - [*ModelDeployment] 创建后的部署实例
@@ -194,19 +231,27 @@ func (d *DB) CreateModelDeployment(
 	modelID, providerID int64,
 	deploymentName, upstreamModel string,
 	priority, weight int,
+	tenantID int64,
 ) (*ModelDeployment, error) {
+	// tenantID=0 表示全局共享部署，落库写成 NULL 而非 0，
+	// 避免 0 这个非法租户 ID 被后续 JOIN 当成真实租户。
+	var tenantArg any
+	if tenantID > 0 {
+		tenantArg = tenantID
+	}
 	const q = `
 		INSERT INTO model_deployments
 		    (model_id, provider_id, deployment_name, upstream_model,
-		     priority, weight)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		     priority, weight, tenant_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		RETURNING id, model_id, provider_id, deployment_name,
-		          upstream_model, priority, weight, status`
+		          upstream_model, priority, weight, status,
+		          COALESCE(tenant_id, 0)`
 	dp := &ModelDeployment{}
 	err := d.pool.QueryRow(ctx, q, modelID, providerID, deploymentName,
-		upstreamModel, priority, weight).Scan(&dp.ID, &dp.ModelID,
+		upstreamModel, priority, weight, tenantArg).Scan(&dp.ID, &dp.ModelID,
 		&dp.ProviderID, &dp.DeploymentName, &dp.UpstreamModel,
-		&dp.Priority, &dp.Weight, &dp.Status)
+		&dp.Priority, &dp.Weight, &dp.Status, &dp.TenantID)
 	if err != nil {
 		return nil, wrapWriteError(err, "创建模型部署失败")
 	}
@@ -223,6 +268,7 @@ func (d *DB) CreateModelDeployment(
 //   - priority: [int] 优先级，越小越优先
 //   - weight: [int] 同优先级下的权重，必须大于 0
 //   - status: [string] 状态：active/disabled
+//   - tenantID: [int64] 归属租户，0 表示全局共享部署
 //
 // 返回说明：
 //   - [*ModelDeployment] 更新后的部署实例
@@ -233,19 +279,26 @@ func (d *DB) UpdateModelDeployment(
 	deploymentName, upstreamModel string,
 	priority, weight int,
 	status string,
+	tenantID int64,
 ) (*ModelDeployment, error) {
+	// 同 CreateModelDeployment：0 归一成 NULL（全局共享）。
+	var tenantArg any
+	if tenantID > 0 {
+		tenantArg = tenantID
+	}
 	const q = `
 		UPDATE model_deployments
 		SET deployment_name = $2, upstream_model = $3, priority = $4,
-		    weight = $5, status = $6, updated_at = now()
+		    weight = $5, status = $6, tenant_id = $7, updated_at = now()
 		WHERE id = $1
 		RETURNING id, model_id, provider_id, deployment_name,
-		          upstream_model, priority, weight, status`
+		          upstream_model, priority, weight, status,
+		          COALESCE(tenant_id, 0)`
 	dp := &ModelDeployment{}
 	err := d.pool.QueryRow(ctx, q, id, deploymentName, upstreamModel,
-		priority, weight, status).Scan(&dp.ID, &dp.ModelID, &dp.ProviderID,
-		&dp.DeploymentName, &dp.UpstreamModel, &dp.Priority,
-		&dp.Weight, &dp.Status)
+		priority, weight, status, tenantArg).Scan(&dp.ID, &dp.ModelID,
+		&dp.ProviderID, &dp.DeploymentName, &dp.UpstreamModel,
+		&dp.Priority, &dp.Weight, &dp.Status, &dp.TenantID)
 	if err != nil {
 		return nil, wrapWriteError(err, "更新模型部署失败")
 	}

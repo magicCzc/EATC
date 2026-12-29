@@ -40,6 +40,15 @@ type modelRequest struct {
 	Status string `json:"status"`
 	// Description 是描述。
 	Description string `json:"description"`
+	// Capabilities 是模型能力参数。
+	//
+	// 说明：
+	//
+	//	约定键：max_input_tokens / max_output_tokens / output_token_param
+	//	（max_tokens、max_completion_tokens）/ supports_tools / supports_streaming。
+	//	网关据此决定按什么参数名注入输出上限。
+	//	省略时表示能力未知，网关退化为「只裁剪不注入」的保守行为。
+	Capabilities map[string]any `json:"capabilities"`
 }
 
 // deploymentRequest 是模型部署实例的写入请求体。
@@ -56,6 +65,14 @@ type deploymentRequest struct {
 	Weight int `json:"weight"`
 	// Status 是状态：active/disabled。
 	Status string `json:"status"`
+	// TenantID 是归属租户。
+	//
+	// 说明：
+	//
+	//	0（省略）表示全局共享部署——所有租户都能路由到；
+	//	非 0 表示租户专属部署——只有该租户能路由到。
+	//	这是路由层的租户隔离手段。
+	TenantID int64 `json:"tenant_id"`
 }
 
 // 供应商类型白名单。
@@ -279,7 +296,7 @@ func (h *manageHandler) handleCreateModel(w http.ResponseWriter, r *http.Request
 	}
 
 	model, err := h.db.CreateModel(r.Context(), req.Slug, req.Name,
-		modelType, strings.TrimSpace(req.Description))
+		modelType, strings.TrimSpace(req.Description), req.Capabilities)
 	if err != nil {
 		writeStoreError(w, err, h.log, requestID, "创建模型失败")
 		return
@@ -342,7 +359,7 @@ func (h *manageHandler) handleUpdateModel(w http.ResponseWriter, r *http.Request
 	}
 
 	model, err := h.db.UpdateModel(r.Context(), id, req.Name, modelType,
-		status, strings.TrimSpace(req.Description))
+		status, strings.TrimSpace(req.Description), req.Capabilities)
 	if err != nil {
 		writeStoreError(w, err, h.log, requestID, "更新模型失败")
 		return
@@ -430,7 +447,8 @@ func (h *manageHandler) handleCreateModelDeployment(
 
 	deployment, err := h.db.CreateModelDeployment(r.Context(), modelID,
 		req.ProviderID, req.DeploymentName,
-		strings.TrimSpace(req.UpstreamModel), req.Priority, req.Weight)
+		strings.TrimSpace(req.UpstreamModel), req.Priority, req.Weight,
+		req.TenantID)
 	if err != nil {
 		writeStoreError(w, err, h.log, requestID, "创建模型部署失败")
 		return
@@ -497,7 +515,7 @@ func (h *manageHandler) handleUpdateModelDeployment(
 
 	deployment, err := h.db.UpdateModelDeployment(r.Context(), id,
 		req.DeploymentName, strings.TrimSpace(req.UpstreamModel),
-		req.Priority, req.Weight, status)
+		req.Priority, req.Weight, status, req.TenantID)
 	if err != nil {
 		writeStoreError(w, err, h.log, requestID, "更新模型部署失败")
 		return

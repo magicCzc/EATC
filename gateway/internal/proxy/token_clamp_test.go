@@ -40,13 +40,13 @@ func readRequestBody(r *http.Request) string {
 //
 // 使用示例：
 // >>> r := makeJSONRequest(`{"model":"gpt-4","max_tokens":8000}`)
-// >>> declared, clamped := clampMaxTokensInBody(r, 4096)
+// >>> declared, clamped := clampMaxTokensInBody(r, 4096, nil)
 // >>> clamped == true
 // >>> strings.Contains(readRequestBody(r), `"max_tokens":4096`)
 func TestClampMaxTokensTrimsDeclaredValue(t *testing.T) {
 	r := makeJSONRequest(`{"model":"gpt-4","max_tokens":8000}`)
 
-	declared, clamped := clampMaxTokensInBody(r, 4096)
+	declared, clamped := clampMaxTokensInBody(r, 4096, nil)
 	if !clamped {
 		t.Fatalf("期望发生裁剪，实际未裁剪")
 	}
@@ -69,7 +69,7 @@ func TestClampMaxTokensKeepsWithinLimit(t *testing.T) {
 	original := `{"model":"gpt-4","max_tokens":1024}`
 	r := makeJSONRequest(original)
 
-	_, clamped := clampMaxTokensInBody(r, 4096)
+	_, clamped := clampMaxTokensInBody(r, 4096, nil)
 	if clamped {
 		t.Errorf("未超限不应裁剪")
 	}
@@ -82,7 +82,7 @@ func TestClampMaxTokensKeepsWithinLimit(t *testing.T) {
 func TestClampMaxTokensHandlesCompletionTokens(t *testing.T) {
 	r := makeJSONRequest(`{"model":"o3","max_completion_tokens":9000}`)
 
-	declared, clamped := clampMaxTokensInBody(r, 2000)
+	declared, clamped := clampMaxTokensInBody(r, 2000, nil)
 	if !clamped {
 		t.Fatalf("期望发生裁剪，实际未裁剪")
 	}
@@ -104,12 +104,130 @@ func TestClampMaxTokensSkipsUndeclared(t *testing.T) {
 	original := `{"model":"gpt-4","messages":[{"role":"user","content":"hi"}]}`
 	r := makeJSONRequest(original)
 
-	declared, clamped := clampMaxTokensInBody(r, 4096)
+	declared, clamped := clampMaxTokensInBody(r, 4096, nil)
 	if clamped {
-		t.Errorf("未声明输出上限时不应裁剪")
+		t.Errorf("能力未知且未声明输出上限时不应改写请求体")
 	}
 	if declared != 0 {
 		t.Errorf("未声明时声明值期望 0，实际 %d", declared)
+	}
+	if got := readRequestBody(r); got != original {
+		t.Errorf("请求体应保持原样，实际 %s", got)
+	}
+}
+
+// TestClampMaxTokensInjectsWhenCapabilityKnown 验证能力已知时注入输出上限。
+//
+// 说明：
+//
+//	这是「能力参数表」带来的新能力：
+//	此前网关没有模型能力信息，只能在调用方已声明时裁剪，
+//	调用方不声明就完全不受限——
+//	控制面上配的「单请求最大输出 Token」形同虚设。
+//
+//	有了能力参数后，网关知道该用哪个参数名，可以主动注入。
+func TestClampMaxTokensInjectsWhenCapabilityKnown(t *testing.T) {
+	caps := map[string]any{capKeyOutputTokenParam: "max_tokens"}
+	r := makeJSONRequest(`{"model":"gpt-4","messages":[{"role":"user","content":"hi"}]}`)
+
+	declared, clamped := clampMaxTokensInBody(r, 4096, caps)
+	if !clamped {
+		t.Fatalf("能力已知时未声明应注入输出上限")
+	}
+	if declared != 4096 {
+		t.Errorf("注入后声明值期望 4096，实际 %d", declared)
+	}
+	body := readRequestBody(r)
+	if !strings.Contains(body, `"max_tokens":4096`) {
+		t.Errorf("请求体应含注入的 max_tokens，实际 %s", body)
+	}
+}
+
+// TestClampMaxTokensInjectsCompletionParam 验证按能力参数注入
+// max_completion_tokens。
+//
+// 说明：
+//
+//	推理模型（o1/o3 系列）只认 max_completion_tokens，
+//	往这类模型注入 max_tokens 会直接 400。
+func TestClampMaxTokensInjectsCompletionParam(t *testing.T) {
+	caps := map[string]any{capKeyOutputTokenParam: "max_completion_tokens"}
+	r := makeJSONRequest(`{"model":"o3","messages":[{"role":"user","content":"hi"}]}`)
+
+	declared, clamped := clampMaxTokensInBody(r, 2000, caps)
+	if !clamped {
+		t.Fatalf("能力已知时未声明应注入输出上限")
+	}
+	if declared != 2000 {
+		t.Errorf("注入后声明值期望 2000，实际 %d", declared)
+	}
+	body := readRequestBody(r)
+	if !strings.Contains(body, `"max_completion_tokens":2000`) {
+		t.Errorf("请求体应含注入的 max_completion_tokens，实际 %s", body)
+	}
+	if strings.Contains(body, `"max_tokens"`) {
+		t.Errorf("不应注入 max_tokens，实际 %s", body)
+	}
+}
+
+// TestClampMaxTokensCappedByModelCapability 验证生效上限受模型自身能力约束。
+//
+// 说明：
+//
+//	策略允许 10 万输出，但模型只支持 4096——
+//	注入 10 万会让上游直接返回 400，
+//	「限得更严」的策略反而把服务搞挂了。
+func TestClampMaxTokensCappedByModelCapability(t *testing.T) {
+	caps := map[string]any{
+		capKeyOutputTokenParam: "max_tokens",
+		capKeyMaxOutputTokens:  float64(4096),
+	}
+	r := makeJSONRequest(`{"model":"gpt-4","messages":[{"role":"user","content":"hi"}]}`)
+
+	declared, clamped := clampMaxTokensInBody(r, 100000, caps)
+	if !clamped {
+		t.Fatalf("期望注入输出上限")
+	}
+	if declared != 4096 {
+		t.Errorf("生效上限期望取模型上限 4096，实际 %d", declared)
+	}
+	body := readRequestBody(r)
+	if !strings.Contains(body, `"max_tokens":4096`) {
+		t.Errorf("请求体应按模型能力上限注入，实际 %s", body)
+	}
+}
+
+// TestClampMaxTokensModelCapNotAppliedWhenLarger 验证模型上限更大时仍用策略上限。
+func TestClampMaxTokensModelCapNotAppliedWhenLarger(t *testing.T) {
+	caps := map[string]any{
+		capKeyOutputTokenParam: "max_tokens",
+		capKeyMaxOutputTokens:  float64(128000),
+	}
+	r := makeJSONRequest(`{"model":"gpt-4","messages":[{"role":"user","content":"hi"}]}`)
+
+	declared, clamped := clampMaxTokensInBody(r, 4096, caps)
+	if !clamped {
+		t.Fatalf("期望注入输出上限")
+	}
+	if declared != 4096 {
+		t.Errorf("生效上限期望取策略上限 4096，实际 %d", declared)
+	}
+}
+
+// TestClampMaxTokensRejectsIllegalParam 验证非法参数名不被注入。
+//
+// 说明：
+//
+//	能力参数是控制面下发的数据，不能假设它一定合法。
+//	参数名不在白名单内时必须放弃注入，
+//	否则会往请求体塞进上游根本不认识的字段。
+func TestClampMaxTokensRejectsIllegalParam(t *testing.T) {
+	caps := map[string]any{capKeyOutputTokenParam: "evil_param"}
+	original := `{"model":"gpt-4","messages":[{"role":"user","content":"hi"}]}`
+	r := makeJSONRequest(original)
+
+	if _, clamped := clampMaxTokensInBody(r, 4096, caps); clamped {
+		t.Errorf("非法参数名不应注入")
 	}
 	if got := readRequestBody(r); got != original {
 		t.Errorf("请求体应保持原样，实际 %s", got)
@@ -122,7 +240,7 @@ func TestClampMaxTokensSkipsNonJSON(t *testing.T) {
 		bytes.NewReader([]byte("plain text body")))
 	r.Header.Set("Content-Type", "text/plain")
 
-	if _, clamped := clampMaxTokensInBody(r, 4096); clamped {
+	if _, clamped := clampMaxTokensInBody(r, 4096, nil); clamped {
 		t.Errorf("非 JSON 请求体不应裁剪")
 	}
 }
@@ -136,7 +254,7 @@ func TestClampMaxTokensSkipsNonJSON(t *testing.T) {
 func TestClampMaxTokensKeepsBodyReadable(t *testing.T) {
 	r := makeJSONRequest(`{"model":"gpt-4","max_tokens":8000,"stream":true}`)
 
-	if _, clamped := clampMaxTokensInBody(r, 4096); !clamped {
+	if _, clamped := clampMaxTokensInBody(r, 4096, nil); !clamped {
 		t.Fatalf("期望发生裁剪，实际未裁剪")
 	}
 

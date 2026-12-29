@@ -44,6 +44,16 @@ type Deployment struct {
 	Priority int `json:"priority"`
 	// Weight 是同优先级组内的相对流量权重，必须 > 0。
 	Weight int `json:"weight"`
+	// TenantID 是部署归属租户。
+	//
+	// 说明：
+	//
+	//	0 表示全局共享部署——所有租户都能路由到；
+	//	非 0 表示租户专属部署——只有该租户能路由到。
+	//
+	//	网关按调用方所属租户过滤候选链，
+	//	其它租户的专属部署不会出现在候选里（路由层租户隔离）。
+	TenantID int64 `json:"tenant_id"`
 }
 
 // Rule 是单个逻辑模型的路由规则。
@@ -52,6 +62,16 @@ type Rule struct {
 	ModelSlug string `json:"model_slug"`
 	// Deployments 是候选部署链。
 	Deployments []Deployment `json:"deployments"`
+	// Capabilities 是该逻辑模型的能力参数。
+	//
+	// 说明：
+	//
+	//	网关据此决定「按什么参数名注入输出上限」——
+	//	部分推理模型只认 max_completion_tokens，
+	//	盲注 max_tokens 会让上游直接返回 400。
+	//
+	//	空 map 表示能力未知，网关退化为「只裁剪不注入」的保守行为。
+	Capabilities map[string]any `json:"capabilities"`
 }
 
 // Ruleset 是路由规则集。
@@ -69,10 +89,12 @@ type Ruleset struct {
 // 并发安全：读路径（Lookup）用读锁，写路径（Apply）用写锁。
 // 路由决策在每个请求的关键路径上，锁竞争必须足够小。
 type Table struct {
-	// mu 保护 rules 与 revision。
+	// mu 保护 rules、caps 与 revision。
 	mu sync.RWMutex
 	// rules 是按逻辑模型名索引的候选链。
 	rules map[string][]Deployment
+	// caps 是按逻辑模型名索引的能力参数。
+	caps map[string]map[string]any
 	// revision 是当前规则版本号。
 	revision string
 }
@@ -82,7 +104,10 @@ type Table struct {
 // 返回说明：
 //   - [*Table] 规则表实例
 func NewTable() *Table {
-	return &Table{rules: make(map[string][]Deployment)}
+	return &Table{
+		rules: make(map[string][]Deployment),
+		caps:  make(map[string]map[string]any),
+	}
 }
 
 // Apply 应用新的规则集（热更新）。
@@ -102,6 +127,7 @@ func (t *Table) Apply(rs *Ruleset) {
 	}
 
 	built := make(map[string][]Deployment, len(rs.Routes))
+	builtCaps := make(map[string]map[string]any, len(rs.Routes))
 	for _, r := range rs.Routes {
 		deps := make([]Deployment, len(r.Deployments))
 		copy(deps, r.Deployments)
@@ -116,11 +142,18 @@ func (t *Table) Apply(rs *Ruleset) {
 			}
 		}
 		built[r.ModelSlug] = deps
+		// 能力参数：空 map 也要存，让「能力未知」与「未下发」可区分。
+		caps := r.Capabilities
+		if caps == nil {
+			caps = map[string]any{}
+		}
+		builtCaps[r.ModelSlug] = caps
 	}
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.rules = built
+	t.caps = builtCaps
 	t.revision = rs.Revision
 }
 
@@ -134,7 +167,7 @@ func (t *Table) Revision() string {
 	return t.revision
 }
 
-// Lookup 查某个逻辑模型的候选部署链。
+// Lookup 查某个逻辑模型的候选部署链（不区分租户）。
 //
 // 参数说明：
 //   - modelSlug: [string] 逻辑模型标识
@@ -146,6 +179,11 @@ func (t *Table) Revision() string {
 //
 //	返回的是副本，调用方可以安全地持有与排序，
 //	不会与热更新竞争。
+//
+//	IMPORTANT: 这是「不区分租户」的原始视图，
+//	包含所有租户的专属部署。
+//	请求路径必须用 LookupTenant——否则会把别的租户的专属部署
+//	暴露给当前调用方（越权）。
 func (t *Table) Lookup(modelSlug string) []Deployment {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
@@ -156,6 +194,75 @@ func (t *Table) Lookup(modelSlug string) []Deployment {
 	}
 	out := make([]Deployment, len(deps))
 	copy(out, deps)
+	return out
+}
+
+// LookupTenant 查某个逻辑模型对指定租户可见的候选部署链。
+//
+// 参数说明：
+//   - modelSlug: [string] 逻辑模型标识
+//   - tenantID: [int64] 调用方所属租户 ID
+//
+// 返回说明：
+//   - [[]Deployment] 该租户可见的候选链（按 priority 升序）；无匹配时返回空切片
+//
+// 说明：
+//
+//	可见性规则：
+//	  - TenantID == 0（全局共享部署）：所有租户可见；
+//	  - TenantID == tenantID（租户专属部署）：仅该租户可见；
+//	  - 其它租户的专属部署：一律不可见。
+//
+//	IMPORTANT: 这是路由层的租户隔离闸门。
+//	调用方只有在自己租户的候选里才可能选中部署，
+//	跨租户的专属部署既不会被选中，也不会进入降级链。
+//
+//	tenantID <= 0 表示调用方身份未能识别（无租户上下文）。
+//	此时只返回全局共享部署——
+//	拿不准时给更严格的视图，比误放行安全。
+func (t *Table) LookupTenant(modelSlug string, tenantID int64) []Deployment {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+
+	deps, ok := t.rules[modelSlug]
+	if !ok || len(deps) == 0 {
+		return nil
+	}
+	out := make([]Deployment, 0, len(deps))
+	for _, d := range deps {
+		if d.TenantID == 0 || (tenantID > 0 && d.TenantID == tenantID) {
+			out = append(out, d)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// Capabilities 查某个逻辑模型的能力参数。
+//
+// 参数说明：
+//   - modelSlug: [string] 逻辑模型标识
+//
+// 返回说明：
+//   - [map[string]any] 能力参数；未下发或为空时返回空 map（不返回 nil）
+//
+// 说明：
+//
+//	返回的是副本，调用方可安全持有。
+func (t *Table) Capabilities(modelSlug string) map[string]any {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+
+	caps, ok := t.caps[modelSlug]
+	if !ok || len(caps) == 0 {
+		return map[string]any{}
+	}
+	out := make(map[string]any, len(caps))
+	for k, v := range caps {
+		out[k] = v
+	}
 	return out
 }
 

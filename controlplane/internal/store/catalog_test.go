@@ -25,7 +25,7 @@ func TestCatalogCRUD(t *testing.T) {
 	}
 
 	// 建模型。
-	model, err := db.CreateModel(ctx, "test-model-"+suffix, "测试模型", "chat", "")
+	model, err := db.CreateModel(ctx, "test-model-"+suffix, "测试模型", "chat", "", nil)
 	if err != nil {
 		t.Fatalf("创建模型失败: %v", err)
 	}
@@ -36,7 +36,7 @@ func TestCatalogCRUD(t *testing.T) {
 	// 建部署实例，priority 与 weight 必须原样落库——
 	// 这两个字段是网关做 Fallback 排序与分流的唯一依据。
 	deployment, err := db.CreateModelDeployment(ctx, model.ID, provider.ID,
-		"test-dep-"+suffix, "gpt-4o-2024-08-06", 7, 2)
+		"test-dep-"+suffix, "gpt-4o-2024-08-06", 7, 2, 0)
 	if err != nil {
 		t.Fatalf("创建模型部署失败: %v", err)
 	}
@@ -47,7 +47,7 @@ func TestCatalogCRUD(t *testing.T) {
 
 	// 改 priority / weight。
 	updated, err := db.UpdateModelDeployment(ctx, deployment.ID,
-		deployment.DeploymentName, deployment.UpstreamModel, 3, 5, "disabled")
+		deployment.DeploymentName, deployment.UpstreamModel, 3, 5, "disabled", 0)
 	if err != nil {
 		t.Fatalf("更新模型部署失败: %v", err)
 	}
@@ -101,12 +101,12 @@ func TestDeleteProviderWithDependency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("创建供应商失败: %v", err)
 	}
-	model, err := db.CreateModel(ctx, "dep-model-"+suffix, "被依赖模型", "chat", "")
+	model, err := db.CreateModel(ctx, "dep-model-"+suffix, "被依赖模型", "chat", "", nil)
 	if err != nil {
 		t.Fatalf("创建模型失败: %v", err)
 	}
 	deployment, err := db.CreateModelDeployment(ctx, model.ID, provider.ID,
-		"dep-"+suffix, "", 100, 1)
+		"dep-"+suffix, "", 100, 1, 0)
 	if err != nil {
 		t.Fatalf("创建模型部署失败: %v", err)
 	}

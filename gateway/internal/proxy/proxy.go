@@ -549,7 +549,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					"model", scope.model,
 					"max_tokens_limit", limit)
 			default:
-				if declared, clamped := clampMaxTokensInBody(r, limit); clamped {
+				// 能力参数来自控制面下发的路由规则（models.capabilities）。
+				//
+				// IMPORTANT: 能力未知时不注入输出上限——
+				//   无法确定该用 max_tokens 还是 max_completion_tokens，
+				//   盲注会让上游返回 400（把「限得更严」变成「服务不可用」）。
+				caps := h.modelCapabilities(scope.model)
+				if declared, clamped := clampMaxTokensInBody(r, limit, caps); clamped {
 					h.log.Info("已按策略裁剪单请求输出 Token 上限",
 						"request_id", requestID,
 						"model", scope.model,
@@ -668,7 +674,24 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// IMPORTANT: 候选链模式下不能只看静态路由的上游——
 	// 首选上游熔断时应该降级到下一个候选，而不是直接拒绝请求。
 	// 全部候选都熔断才拒绝。
-	routeCandidates := h.resolveCandidates(scope.model)
+	routeCandidates, tenantBlocked := h.resolveCandidates(scope.model, scope.tenantID)
+	if len(routeCandidates) == 0 && tenantBlocked {
+		// 租户隔离：模型对当前租户不可见。
+		//
+		// IMPORTANT: 这里必须直接拒绝，不能回退到静态路由。
+		// 静默回退等于绕过租户隔离——
+		// A 租户访问 B 租户专属模型时会被转给默认上游，
+		// 表面上「请求成功了」，实际是把越权藏了起来。
+		writeOpenAIError(w, http.StatusForbidden, errTypeAPI,
+			"model_not_accessible", "无权访问该模型", requestID)
+		base.Model = scope.model
+		h.emitRejected(base, http.StatusForbidden, "model_not_accessible")
+		h.log.Warn("模型对当前租户不可见，已拒绝",
+			"request_id", requestID,
+			"model", scope.model,
+			"tenant_id", scope.tenantID)
+		return
+	}
 	if len(routeCandidates) == 0 {
 		// 静态路由回退：按路由规则里配置的单上游转发。
 		up := h.cfg.FindUpstream(route.Upstream)

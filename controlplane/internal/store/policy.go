@@ -123,6 +123,24 @@ type Model struct {
 	Status string `json:"status"`
 	// Description 是描述。
 	Description string `json:"description"`
+	// Capabilities 是模型能力参数。
+	//
+	// 说明：
+	//
+	//	键为能力名，值为该能力的取值。约定键：
+	//	  - max_input_tokens：上下文窗口上限（整数）；
+	//	  - max_output_tokens：单次输出上限（整数）；
+	//	  - output_token_param：输出上限参数名
+	//	    （max_tokens / max_completion_tokens / max_output_tokens）；
+	//	  - supports_tools：是否支持工具调用（布尔）；
+	//	  - supports_streaming：是否支持流式（布尔）。
+	//
+	//	网关据此决定「按什么参数名注入输出上限」——
+	//	部分推理模型只认 max_completion_tokens，
+	//	盲注 max_tokens 会让上游直接返回 400。
+	//
+	// 说明：空 map 表示能力未知，网关退化为「只裁剪不注入」的保守行为。
+	Capabilities map[string]any `json:"capabilities"`
 	// DeploymentCount 是部署实例数。
 	DeploymentCount int `json:"deployment_count"`
 }
@@ -149,6 +167,17 @@ type ModelDeployment struct {
 	Weight int `json:"weight"`
 	// Status 是状态。
 	Status string `json:"status"`
+	// TenantID 是部署归属租户。
+	//
+	// 说明：
+	//
+	//	0 表示全局共享部署——所有租户都能路由到该部署；
+	//	非 0 表示租户专属部署——只有该租户能路由到。
+	//
+	//	这构成路由层的租户隔离：
+	//	网关按调用方所属租户过滤候选链，
+	//	其它租户的专属部署不会出现在候选里。
+	TenantID int64 `json:"tenant_id"`
 }
 
 // ListPolicies 列出策略。
@@ -505,6 +534,7 @@ FROM providers ORDER BY id`
 func (d *DB) ListModels(ctx context.Context) ([]Model, error) {
 	const q = `
 SELECT m.id, m.slug, m.name, m.model_type, m.status, m.description,
+       m.capabilities,
        (SELECT count(*) FROM model_deployments dp WHERE dp.model_id = m.id)
 FROM models m ORDER BY m.id`
 	rows, err := d.pool.Query(ctx, q)
@@ -516,9 +546,18 @@ FROM models m ORDER BY m.id`
 	out := make([]Model, 0, 16)
 	for rows.Next() {
 		var m Model
+		var caps []byte
 		if err := rows.Scan(&m.ID, &m.Slug, &m.Name, &m.ModelType,
-			&m.Status, &m.Description, &m.DeploymentCount); err != nil {
+			&m.Status, &m.Description, &caps, &m.DeploymentCount); err != nil {
 			return nil, fmt.Errorf("扫描模型记录失败: %w", err)
+		}
+		// 能力参数是 JSONB：空对象也要归一成非 nil 空 map，
+		// 让 API 层序列化出去是 {} 而不是 null。
+		m.Capabilities = map[string]any{}
+		if len(caps) > 0 {
+			if err := json.Unmarshal(caps, &m.Capabilities); err != nil {
+				return nil, fmt.Errorf("解析模型能力参数失败: %w", err)
+			}
 		}
 		out = append(out, m)
 	}
@@ -544,7 +583,7 @@ func (d *DB) ListModelDeployments(
 	const q = `
 SELECT dp.id, dp.model_id, m.slug, dp.provider_id, pr.slug,
        dp.deployment_name, dp.upstream_model, dp.priority, dp.weight,
-       dp.status
+       dp.status, COALESCE(dp.tenant_id, 0)
 FROM model_deployments dp
 JOIN models m ON m.id = dp.model_id
 JOIN providers pr ON pr.id = dp.provider_id
@@ -561,7 +600,7 @@ ORDER BY dp.model_id, dp.priority, dp.id`
 		var dp ModelDeployment
 		if err := rows.Scan(&dp.ID, &dp.ModelID, &dp.ModelSlug, &dp.ProviderID,
 			&dp.ProviderSlug, &dp.DeploymentName, &dp.UpstreamModel,
-			&dp.Priority, &dp.Weight, &dp.Status); err != nil {
+			&dp.Priority, &dp.Weight, &dp.Status, &dp.TenantID); err != nil {
 			return nil, fmt.Errorf("扫描模型部署失败: %w", err)
 		}
 		out = append(out, dp)

@@ -25,6 +25,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 )
@@ -49,6 +50,16 @@ type RouteDeployment struct {
 	Priority int `json:"priority"`
 	// Weight 是同优先级组内的相对流量权重，必须 > 0。
 	Weight int `json:"weight"`
+	// TenantID 是部署归属租户。
+	//
+	// 说明：
+	//
+	//	0 表示全局共享部署——所有租户都能路由到；
+	//	非 0 表示租户专属部署——只有该租户能路由到。
+	//
+	//	网关按调用方所属租户过滤候选链，
+	//	其它租户的专属部署不会出现在候选里（路由层租户隔离）。
+	TenantID int64 `json:"tenant_id"`
 }
 
 // RouteRule 是单个逻辑模型的路由规则。
@@ -60,6 +71,17 @@ type RouteRule struct {
 	// 说明：顺序即降级顺序。网关先在第一组（同 priority）内按 weight
 	// 加权选择，选中的后端失败时按顺序降级到下一组。
 	Deployments []RouteDeployment `json:"deployments"`
+	// Capabilities 是该逻辑模型的能力参数。
+	//
+	// 说明：
+	//
+	//	来自 models.capabilities（JSONB）。网关据此决定
+	//	「按什么参数名注入输出上限」——
+	//	部分推理模型只认 max_completion_tokens，
+	//	盲注 max_tokens 会让上游直接返回 400。
+	//
+	//	空 map 表示能力未知，网关退化为「只裁剪不注入」的保守行为。
+	Capabilities map[string]any `json:"capabilities"`
 }
 
 // RouteRuleset 是路由规则集响应。
@@ -89,11 +111,13 @@ type RouteRuleset struct {
 func (d *DB) BuildRouteRules(ctx context.Context) (*RouteRuleset, error) {
 	const q = `
 SELECT m.slug,
+       m.capabilities,
        pr.slug,
        dp.deployment_name,
        dp.upstream_model,
        dp.priority,
-       dp.weight
+       dp.weight,
+       COALESCE(dp.tenant_id, 0)
 FROM models m
 JOIN model_deployments dp ON dp.model_id = m.id
 JOIN providers pr ON pr.id = dp.provider_id
@@ -110,18 +134,23 @@ ORDER BY m.slug, dp.priority, dp.weight DESC, dp.id`
 
 	// 按模型聚合：同一模型的多条部署归到一个候选链里。
 	byModel := make(map[string][]RouteDeployment)
+	// capsByModel 记录每个模型的能力参数（同一模型的多条部署共享一份）。
+	capsByModel := make(map[string]map[string]any)
 	// order 记录模型首次出现的顺序，保证下发结果稳定（便于对账与测试断言）。
 	order := make([]string, 0, 16)
 
 	for rows.Next() {
 		var modelSlug string
+		var capsRaw []byte
 		var dep RouteDeployment
-		if err := rows.Scan(&modelSlug, &dep.ProviderSlug, &dep.DeploymentName,
-			&dep.UpstreamModel, &dep.Priority, &dep.Weight); err != nil {
+		if err := rows.Scan(&modelSlug, &capsRaw, &dep.ProviderSlug,
+			&dep.DeploymentName, &dep.UpstreamModel, &dep.Priority,
+			&dep.Weight, &dep.TenantID); err != nil {
 			return nil, fmt.Errorf("扫描路由规则失败: %w", err)
 		}
 		if _, ok := byModel[modelSlug]; !ok {
 			order = append(order, modelSlug)
+			capsByModel[modelSlug] = decodeCapabilities(capsRaw)
 		}
 		byModel[modelSlug] = append(byModel[modelSlug], dep)
 	}
@@ -135,8 +164,9 @@ ORDER BY m.slug, dp.priority, dp.weight DESC, dp.id`
 	}
 	for _, slug := range order {
 		ruleset.Routes = append(ruleset.Routes, RouteRule{
-			ModelSlug:   slug,
-			Deployments: byModel[slug],
+			ModelSlug:    slug,
+			Deployments:  byModel[slug],
+			Capabilities: capsByModel[slug],
 		})
 	}
 
@@ -149,6 +179,33 @@ ORDER BY m.slug, dp.priority, dp.weight DESC, dp.id`
 	ruleset.Revision = revision
 
 	return ruleset, nil
+}
+
+// decodeCapabilities 把 JSONB 能力参数解析成 map。
+//
+// 参数说明：
+//   - raw: [[]byte] JSONB 原始字节
+//
+// 返回说明：
+//   - [map[string]any] 能力参数；空内容返回空 map（不返回 nil）
+//
+// 说明：
+//
+//	能力参数是可选的：数据库默认值是 '{}'，
+//	解析失败时退化成空 map（表示「能力未知」）而不是报错——
+//	能力参数只影响网关的保守程度，不该让整条规则下发挂掉。
+func decodeCapabilities(raw []byte) map[string]any {
+	caps := map[string]any{}
+	if len(raw) == 0 {
+		return caps
+	}
+	if err := json.Unmarshal(raw, &caps); err != nil {
+		return map[string]any{}
+	}
+	if caps == nil {
+		return map[string]any{}
+	}
+	return caps
 }
 
 // maxDeploymentUpdatedAt 取部署实例表的最大更新时间作为规则版本号。

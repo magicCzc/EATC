@@ -59,10 +59,12 @@ func itoa(v int64) string {
 //
 // 参数说明：
 //   - model: [string] 请求体里的逻辑模型名
+//   - tenantID: [int64] 调用方所属租户 ID
 //
 // 返回说明：
 //   - [[]config.UpstreamConfig] 候选上游链（按降级顺序）；
 //     无可用候选时返回空切片
+//   - [bool] 是否因租户隔离而查不到候选
 //
 // 说明：
 //
@@ -70,14 +72,33 @@ func itoa(v int64) string {
 //	每个部署候选按 provider_slug 匹配网关本地的上游配置——
 //	凭证与地址只存在网关侧，控制面只决定「去哪一家」。
 //	匹配不上的候选被跳过（网关没配这家供应商的上游）。
-func (h *Handler) resolveCandidates(model string) []config.UpstreamConfig {
+//
+//	IMPORTANT: 候选先按租户过滤（LookupTenant），
+//	再进入加权选择与降级编排。
+//	其它租户的专属部署不会出现在候选链里，
+//	既不会被选中，也不会进入降级链——这是路由层��租户隔离闸门。
+//
+//	第二个返回值用于区分两种「没有候选」：
+//	  - 模型存在但对当前租户不可见 → 租户隔离，应拒绝（403）；
+//	  - 模型压根没有路由规则     → 走静态路由回退。
+//
+//	这两种情况处置不同，不能混为一谈——
+//	否则 A 租户访问 B 租户专属模型时会被静默回退到静态上游，
+//	等于绕过了租户隔离。
+func (h *Handler) resolveCandidates(
+	model string,
+	tenantID int64,
+) ([]config.UpstreamConfig, bool) {
 	if h.routes == nil || model == "" {
-		return nil
+		return nil, false
 	}
 
-	deployments := h.routes.Lookup(model)
+	// 先做租户维度的可见性过滤。
+	deployments := h.routes.LookupTenant(model, tenantID)
 	if len(deployments) == 0 {
-		return nil
+		// 区分「模型不存在」与「模型对本报租户不可见」。
+		tenantBlocked := len(h.routes.Lookup(model)) > 0
+		return nil, tenantBlocked
 	}
 
 	// 先在最小 priority 组内加权选择，把选中的排到最前，
@@ -97,7 +118,27 @@ func (h *Handler) resolveCandidates(model string) []config.UpstreamConfig {
 		}
 		out = append(out, *up)
 	}
-	return out
+	return out, false
+}
+
+// modelCapabilities 取逻辑模型的能力参数。
+//
+// 参数说明：
+//   - model: [string] 逻辑模型名
+//
+// 返回说明：
+//   - [map[string]any] 能力参数；未下发路由规则或能力未知时返回空 map
+//
+// 说明：
+//
+//	能力参数随路由规则一起下发（来自控制面 models.capabilities）。
+//	路由表未注入时返回空 map——
+//	调用方据此走「只裁剪不注入」的保守分支。
+func (h *Handler) modelCapabilities(model string) map[string]any {
+	if h.routes == nil || model == "" {
+		return map[string]any{}
+	}
+	return h.routes.Capabilities(model)
 }
 
 // findUpstreamByProvider 按供应商标识查找网关本地的上游配置。

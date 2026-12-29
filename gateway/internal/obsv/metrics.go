@@ -42,8 +42,12 @@ type Metrics struct {
 	// injectionDetected 统计检出提示词注入痕迹的请求数。
 	//
 	// NOTE: category 标签是注入类别（instruction_override 等），
-	// action 标签区分「仅记录」与「已阻断」。
-	// 安全运营可按 category 定位攻击手法分布。
+	// action 标签区分「仅记录」与「已阻断」，
+	// source 标签区分注入载荷来自哪里
+	// （message / tool_result / tool_def / raw）。
+	// 安全运营可按 category 定位攻击手法分布，
+	// 按 source 区分「调用方自己写的」与「外部系统返回的」——
+	// 后者是间接注入，说明上游数据源被污染了。
 	injectionDetected *prometheus.CounterVec
 	// agentBlocked 统计被智能体熔断拦下的请求数。
 	//
@@ -140,7 +144,7 @@ func New() *Metrics {
 				Name: "eatc_gateway_injection_detected_total",
 				Help: "检出提示词注入痕迹的请求数",
 			},
-			[]string{"upstream", "category", "action"},
+			[]string{"upstream", "category", "action", "source"},
 		),
 		agentBlocked: prometheus.NewCounterVec(
 			prometheus.CounterOpts{
@@ -341,8 +345,9 @@ func (m *Metrics) IncAuthRejected(upstream, reason string) {
 //   - upstream: [string] 上游名称
 //   - category: [string] 注入类别
 //   - action: [string] 处置动作：logged（仅记录）/ blocked（已阻断）
-func (m *Metrics) IncInjectionDetected(upstream, category, action string) {
-	m.injectionDetected.WithLabelValues(upstream, category, action).Inc()
+//   - source: [string] 载荷来源：message / tool_result / tool_def / raw
+func (m *Metrics) IncInjectionDetected(upstream, category, action, source string) {
+	m.injectionDetected.WithLabelValues(upstream, category, action, source).Inc()
 }
 
 // IncAgentBlocked 记录一次被智能体熔断拦下的请求。
