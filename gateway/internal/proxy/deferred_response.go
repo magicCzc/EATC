@@ -34,6 +34,7 @@ package proxy
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
 )
 
@@ -240,4 +241,58 @@ func (d *deferredWriter) flush() {
 //   - [bool] true 表示客户端手上已经有内容，不能再改派
 func (d *deferredWriter) passedThrough() bool {
 	return d.passed
+}
+
+// newDeferredError 构造一个携带 OpenAI 形状错误体的暂存响应。
+//
+// 参数说明：
+//   - w: [http.ResponseWriter] 真实的目标写入器（客户端）
+//   - status: [int] HTTP 状态码
+//   - errType: [string] 错误类型，如 api_error
+//   - code: [string] 具体错误码
+//   - message: [string] 错误描述
+//   - requestID: [string] 请求 ID
+//
+// 返回说明：
+//   - [*deferredWriter] 携带错误响应体的暂存器
+//
+// 说明：
+//
+//	用于「本次尝试压根没打到上游」的分支：
+//
+//	  - 上游熔断跳过；
+//	  - 上游并发已满跳过。
+//
+//	这些分支没有上游响应可透传，
+//	但客户端必须收到明确的错误响应而不是 200 空响应。
+//
+//	注意错误体同样走暂存——
+//	若后面还有候选能成功，这个错误体要被丢弃；
+//	否则客户端会收到「错误体 + 成功响应」交织的畸形响应。
+func (h *Handler) newDeferredError(
+	w http.ResponseWriter, status int, errType, code, message, requestID string,
+) *deferredWriter {
+	d := newDeferredWriter(w)
+
+	payload := openAIError{
+		Error: openAIErrorDetail{
+			Message:   message,
+			Type:      errType,
+			Param:     "",
+			Code:      code,
+			RequestID: requestID,
+		},
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		// 编码失败概率极低（结构体全是字符串），退化为纯文本错误。
+		encoded = []byte(`{"error":{"message":"内部错误","type":"api_error"}}`)
+	}
+
+	d.header.Set("Content-Type", "application/json")
+	d.header.Set(HeaderRequestID, requestID)
+	d.status = status
+	d.wroteHeader = true
+	_, _ = d.body.Write(encoded)
+	return d
 }

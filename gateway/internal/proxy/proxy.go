@@ -51,6 +51,15 @@ type Handler struct {
 	limiters *keyedLimiter
 	// breakers 是按上游名称维护的熔断器集合。
 	breakers *breakerSet
+	// inflight 是按上游名称维护的并发限流器。
+	//
+	// 说明：
+	//
+	//	限流（RPM/TPM）管的是「一段时间内发多少」，
+	//	这个管的是「此刻同时压多少」——
+	//	只有速率限制没有并发限制时，
+	//	慢上游会被瞬间堆积的请求压垮。
+	inflight *inflightLimiter
 	// proxies 缓存按上游名称建立的 ReverseProxy，避免每请求重复构造。
 	proxies map[string]*httputil.ReverseProxy
 	// proxiesMu 保护 proxies 的并发访问。
@@ -119,6 +128,18 @@ func NewHandler(
 		tpmlimit:  tpmlimiter,
 		respcache: cache,
 	}
+
+	// 并发限流器：按上游维度限制同时在途的请求数。
+	//
+	// NOTE: 未配置 max_concurrent 的上游不受限制，
+	// 保证默认配置下行为不变。
+	inflightLimits := make(map[string]int, len(cfg.Upstreams))
+	for _, up := range cfg.Upstreams {
+		if up.MaxConcurrent > 0 {
+			inflightLimits[up.Name] = up.MaxConcurrent
+		}
+	}
+	h.inflight = newInflightLimiter(inflightLimits)
 
 	// 额度守卫：仅在启用且存储可用时创建。
 	if cfg.Quota.Enabled && quotaStore != nil {

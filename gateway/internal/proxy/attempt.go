@@ -106,8 +106,50 @@ func (h *Handler) attemptForward(
 			// 否则熔断器会把自己按得越来越死。
 			skipped: true,
 			breaker: brk,
+			// deferred 携带一个 503 错误响应。
+			//
+			// WHY: 跳过分支没有上游响应可透传，
+			//   若不提供响应体，客户端会收到一个 200 空响应，
+			//   完全看不出「所有上游都不可用」这个事实——
+			//   这是降级链路上的隐蔽坑：网关报了 200，调用方以为成功。
+			deferred: h.newDeferredError(w, http.StatusServiceUnavailable,
+				errTypeAPI, "upstream_unavailable",
+				"所有上游当前均不可用", ids.RequestID),
 		}
 	}
+
+	// 并发上限检查：超过上游的同时在途上限就跳过本次尝试。
+	//
+	// WHY: 限流管的是「一段时间内发多少」，
+	//   并发上限管的是「此刻同时压多少」——
+	//   慢上游在速率限制下仍会被瞬间堆积的请求压垮。
+	//
+	// IMPORTANT: 名额的释放要等到响应真正写完，
+	//   所以放在 attemptForward 内部用 defer，
+	//   不能在「收到响应头」时就释放。
+	if !h.inflight.acquire(cand.Name) {
+		h.log.Warn("上游并发已满，跳过",
+			"upstream", cand.Name, "request_id", ids.RequestID,
+			"current", h.inflight.current(cand.Name))
+		return attemptOutcome{
+			status:       http.StatusServiceUnavailable,
+			upstreamName: cand.Name,
+			failed:       true,
+			// skipped 语义同上：本次没有真正访问过上游，
+			// 不能计入熔断器的失败计数。
+			skipped: true,
+			breaker: brk,
+			deferred: h.newDeferredError(w, http.StatusServiceUnavailable,
+				errTypeRateLimit, "upstream_concurrency_limit",
+				"上游并发已达上限，请稍后重试", ids.RequestID),
+		}
+	}
+	// 响应写完后释放并发名额。
+	//
+	// NOTE: SSE 流式响应在 rp.ServeHTTP 返回时才算写完，
+	// 所以名额在整个流式期间都被占着——
+	// 这正是我们想要的：流式请求占用的上游资源比普通请求久。
+	defer h.inflight.release(cand.Name)
 
 	// 模型名改写：调用方写的是逻辑模型名，上游只认自己的模型名。
 	//
