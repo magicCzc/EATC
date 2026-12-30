@@ -39,6 +39,30 @@ type User struct {
 	LastLoginAt *time.Time `json:"last_login_at"`
 	// CreatedAt 是创建时间。
 	CreatedAt time.Time `json:"created_at"`
+	// TokenVersion 是令牌版本号。
+	//
+	// 说明：
+	//
+	//	递增本值即可吊销该用户的所有既有令牌。
+	//	签发令牌时把当时的版本号写进 JWT 载荷，
+	//	校验时比对——不一致即视为已吊销。
+	//
+	//	注意：本字段不对外暴露（json:"-")，
+	//	它是内部实现细节，不是用户资料。
+	TokenVersion int64 `json:"-"`
+}
+
+// UserTokenState 是令牌校验所需的最小用户状态集合。
+//
+// 说明：
+//
+//	令牌校验只需要两样东西：用户是否仍可登录、令牌版本号是否匹配。
+//	单独用这个结构返回，避免把用户全量字段拉进内存。
+type UserTokenState struct {
+	// Status 是用户状态：active/disabled/locked。
+	Status string
+	// TokenVersion 是当前令牌版本号。
+	TokenVersion int64
 }
 
 // Role 是 RBAC 角色的数据模型。
@@ -131,14 +155,14 @@ func (d *DB) GetUserByUsername(
 ) (*User, string, error) {
 	const q = `
 SELECT id, username, email, display_name, status,
-       last_login_at, created_at, password_hash
+       last_login_at, created_at, password_hash, token_version
 FROM users
 WHERE username = $1`
 	u := &User{}
 	var hash string
 	err := d.pool.QueryRow(ctx, q, username).Scan(&u.ID, &u.Username,
 		&u.Email, &u.DisplayName, &u.Status, &u.LastLoginAt,
-		&u.CreatedAt, &hash)
+		&u.CreatedAt, &hash, &u.TokenVersion)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, "", ErrNotFound
@@ -163,12 +187,13 @@ func (d *DB) GetUserByID(
 ) (*User, error) {
 	const q = `
 SELECT id, username, email, display_name, status,
-       last_login_at, created_at
+       last_login_at, created_at, token_version
 FROM users
 WHERE id = $1`
 	u := &User{}
 	err := d.pool.QueryRow(ctx, q, id).Scan(&u.ID, &u.Username,
-		&u.Email, &u.DisplayName, &u.Status, &u.LastLoginAt, &u.CreatedAt)
+		&u.Email, &u.DisplayName, &u.Status, &u.LastLoginAt,
+		&u.CreatedAt, &u.TokenVersion)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
@@ -194,6 +219,61 @@ func (d *DB) TouchUserLogin(ctx context.Context, id int64) error {
 	return nil
 }
 
+// SetUserStatus 更新用户状态（启用/禁用/锁定）。
+//
+// 参数说明：
+//   - ctx: [context.Context] 上下文
+//   - userID: [int64] 用户 ID
+//   - status: [string] 目标状态：active/disabled/locked
+//
+// 返回说明：
+//   - [error] 执行失败时的错误（用户不存在返回 ErrNotFound）
+//
+// 异常情况：
+//   - status 非法：返回错误，不写库。
+//
+// 说明：
+//
+//	IMPORTANT: 禁用/锁定时**同时递增令牌版本号**，
+//	即用户的既有令牌立即失效。
+//
+//	WHY 这是必须的：
+//	「禁用」这个动作的全部意义在于「让这个人立刻进不来」。
+//	若只改 status 而不动令牌，
+//	被禁用的人只要不重新登录，手里的令牌就能一直用到过期——
+//	禁用就成了摆设。
+//
+//	启用（active）时**不**递增版本号：
+//	重新启用不应强制用户重新登录，
+//	否则管理员误操作一次就会打断所有在用会话。
+func (d *DB) SetUserStatus(
+	ctx context.Context,
+	userID int64,
+	status string,
+) error {
+	switch status {
+	case "active", "disabled", "locked":
+	default:
+		return fmt.Errorf("非法用户状态: %s", status)
+	}
+
+	// 仅在「变为不可登录」时递增版本号。
+	const q = `
+UPDATE users
+SET status = $2,
+    token_version = token_version + CASE WHEN $2 = 'active' THEN 0 ELSE 1 END,
+    updated_at = now()
+WHERE id = $1`
+	tag, err := d.pool.Exec(ctx, q, userID, status)
+	if err != nil {
+		return fmt.Errorf("更新用户状态失败: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // UpdateUserPassword 重置用户密码。
 //
 // 参数说明：
@@ -203,12 +283,28 @@ func (d *DB) TouchUserLogin(ctx context.Context, id int64) error {
 //
 // 返回说明：
 //   - [error] 执行失败时的错误（用户不存在返回 ErrNotFound）
+//
+// 说明：
+//
+//	IMPORTANT: 本操作会**同时递增令牌版本号**，
+//	即重置密码后该用户的所有既有令牌立即失效。
+//
+//	WHY 放在这一层而不是调用方：
+//	「改密」与「吊销会话」是同一件事的两面——
+//	改密的典型动机就是「怀疑凭据泄露」，
+//	若旧令牌仍然有效，攻击者可以继续用窃取的令牌访问，
+//	改密就失去了意义。
+//	放在存储层能保证**任何**改密路径都自动覆盖，
+//	不会漏掉某个调用点。
 func (d *DB) UpdateUserPassword(
 	ctx context.Context,
 	userID int64,
 	passwordHash string,
 ) error {
-	const q = `UPDATE users SET password_hash = $2 WHERE id = $1`
+	const q = `
+UPDATE users
+SET password_hash = $2, token_version = token_version + 1, updated_at = now()
+WHERE id = $1`
 	tag, err := d.pool.Exec(ctx, q, userID, passwordHash)
 	if err != nil {
 		return fmt.Errorf("重置密码失败: %w", err)
@@ -217,6 +313,93 @@ func (d *DB) UpdateUserPassword(
 		return ErrNotFound
 	}
 	return nil
+}
+
+// GetUserTokenState 查询令牌校验所需的最小用户状态。
+//
+// 参数说明：
+//   - ctx: [context.Context] 上下文
+//   - userID: [int64] 用户 ID
+//
+// 返回说明：
+//   - [UserTokenState] 用户状态与令牌版本号
+//   - [error] 执行失败时的错误（用户不存在返回 ErrNotFound）
+//
+// 说明：
+//
+//	这是令牌校验路径上的**唯一**一次数据库查询。
+//	它同时解决两件事：
+//	  - 用户是否仍可登录（status）；
+//	  - 令牌是否已被吊销（版本号比对）。
+//
+//	只取两个字段而非整行用户数据：
+//	校验是每个管理端请求都会走的热路径，
+//	拉越少的数据往返越快。
+func (d *DB) GetUserTokenState(
+	ctx context.Context,
+	userID int64,
+) (*UserTokenState, error) {
+	const q = `
+SELECT status, token_version
+FROM users
+WHERE id = $1`
+	st := &UserTokenState{}
+	err := d.pool.QueryRow(ctx, q, userID).Scan(&st.Status, &st.TokenVersion)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("查询用户令牌状态失败: %w", err)
+	}
+	return st, nil
+}
+
+// BumpUserTokenVersion 递增用户令牌版本号，吊销其所有既有令牌。
+//
+// 参数说明：
+//   - ctx: [context.Context] 上下文
+//   - userID: [int64] 用户 ID
+//
+// 返回说明：
+//   - [int64] 递增后的新版本号
+//   - [error] 执行失败时的错误（用户不存在返回 ErrNotFound）
+//
+// 使用示例：
+//
+//	>>> newVer, err := db.BumpUserTokenVersion(ctx, 42)
+//	>>> fmt.Println(newVer) // 2
+//
+// 说明：
+//
+//	递增后，该用户此前签发的所有令牌（访问令牌与刷新令牌）
+//	在下次校验时都会因版本号不匹配而被拒绝。
+//
+//	典型用途：
+//	  - 用户登出；
+//	  - 管理员重置密码（怀疑凭据泄露）；
+//	  - 管理员禁用用户；
+//	  - 权限调整后强制用户重新登录以刷新权限快照。
+//
+//	IMPORTANT: 本操作**不需要**等待令牌自然过期，
+//	递增即刻生效——这是与「缩短令牌 TTL」的根本区别。
+func (d *DB) BumpUserTokenVersion(
+	ctx context.Context,
+	userID int64,
+) (int64, error) {
+	const q = `
+UPDATE users
+SET token_version = token_version + 1, updated_at = now()
+WHERE id = $1
+RETURNING token_version`
+	var version int64
+	err := d.pool.QueryRow(ctx, q, userID).Scan(&version)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, ErrNotFound
+		}
+		return 0, fmt.Errorf("递增令牌版本号失败: %w", err)
+	}
+	return version, nil
 }
 
 // ListRoles 列出全部角色。

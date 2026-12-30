@@ -46,6 +46,14 @@ type Server struct {
 	startTime time.Time
 	// tm 是令牌管理器，负责签发与校验访问令牌。
 	tm *auth.TokenManager
+	// tokenState 是令牌状态提供者，用于吊销校验。
+	//
+	// 说明：
+	//
+	//	每个受保护请求都会经由它查询用户状态与令牌版本号，
+	//	据此判断令牌是否已被吊销、用户是否仍可登录。
+	//	为 nil 时跳过吊销校验（仅限本机调试）。
+	tokenState auth.StateProvider
 	// staticFS 是前端构建产物的文件系统，为 nil 时不提供静态资源。
 	staticFS fs.FS
 	// serviceToken 是数据面上报用的服务令牌，为空时禁用摄取入口。
@@ -84,9 +92,33 @@ func NewServer(
 		metrics:   metrics,
 		startTime: time.Now(),
 		tm:        tm,
+		// IMPORTANT: db 为 nil 时不能构造 provider——
+		// 它的构造需要数据库句柄，nil 会导致后续查询 panic。
+		tokenState: providerFor(db),
 	}
 	s.routes()
 	return s
+}
+
+// providerFor 按数据库句柄构造令牌状态提供者。
+//
+// 参数说明：
+//   - db: [*store.DB] 数据库句柄，可为 nil
+//
+// 返回说明：
+//   - [auth.StateProvider] 令牌状态提供者；db 为 nil 时返回 nil
+//
+// 说明：
+//
+//	数据库不可用时返回 nil，
+//	此时认证中间件跳过吊销校验。
+//	这是刻意的降级：没有数据库就没有任何用户，
+//	整套认证也无法正常工作。
+func providerFor(db *store.DB) auth.StateProvider {
+	if db == nil {
+		return nil
+	}
+	return store.NewTokenStateProvider(db)
 }
 
 // WithStaticFS 挂载前端构建产物。
@@ -150,26 +182,31 @@ func (s *Server) routes() {
 	s.mux.Handle("GET /metrics", promhttp.HandlerFor(
 		s.metrics.registry, promhttp.HandlerOpts{}))
 	// 认证接口：登录与刷新不需要令牌，其余需要。
-	authH := &authHandler{db: s.db, tm: s.tm, log: s.log}
-	registerAuthRoutes(s.mux, authH, s.tm)
+	authH := &authHandler{
+		db:         s.db,
+		tm:         s.tm,
+		tokenState: s.tokenState,
+		log:        s.log,
+	}
+	registerAuthRoutes(s.mux, authH, s.tm, s.tokenState)
 	// 组织层级管理接口。
 	org := &orgHandler{db: s.db, log: s.log}
-	registerOrgRoutes(s.mux, org, s.tm)
+	registerOrgRoutes(s.mux, org, s.tm, s.tokenState)
 	// 管理端查询接口：用量、成本、策略、预算、模型、审计。
 	manage := &manageHandler{db: s.db, log: s.log}
-	registerManageRoutes(s.mux, manage, s.tm)
+	registerManageRoutes(s.mux, manage, s.tm, s.tokenState)
 	// 告警中心：告警规则与告警事件的查询、配置与处理。
-	registerAlertRoutes(s.mux, manage, s.tm)
+	registerAlertRoutes(s.mux, manage, s.tm, s.tokenState)
 	// 分析洞察：缓存命中率、错误分布、模型健康度等聚合视图。
-	registerAnalyticsRoutes(s.mux, manage, s.tm)
+	registerAnalyticsRoutes(s.mux, manage, s.tm, s.tokenState)
 	// 模型目录写接口：供应商、逻辑模型、部署实例的增改删。
-	registerCatalogRoutes(s.mux, manage, s.tm)
+	registerCatalogRoutes(s.mux, manage, s.tm, s.tokenState)
 	// 组件实例管理：三大开源组件的登记与版本固定。
-	registerComponentRoutes(s.mux, manage, s.tm)
+	registerComponentRoutes(s.mux, manage, s.tm, s.tokenState)
 	// 配置中心：配置版本、发布记录与变更日志的读写。
-	registerConfigCenterRoutes(s.mux, manage, s.tm)
+	registerConfigCenterRoutes(s.mux, manage, s.tm, s.tokenState)
 	// 智能体治理：智能体注册表、行为审计流水与行为统计。
-	registerAgentRoutes(s.mux, manage, s.tm)
+	registerAgentRoutes(s.mux, manage, s.tm, s.tokenState)
 	// 数据面事件摄取接口与凭证、价格管理。
 	//
 	// IMPORTANT: serviceToken 传指针，摄取处理器在请求时才读取，
@@ -179,7 +216,7 @@ func (s *Server) routes() {
 		log:          s.log,
 		serviceToken: &s.serviceToken,
 	}
-	registerIngestRoutes(s.mux, ingest, s.tm)
+	registerIngestRoutes(s.mux, ingest, s.tm, s.tokenState)
 	// SSO OIDC 登录（P2-4）：client 为 nil 或未启用时端点返回未启用状态。
 	// IMPORTANT: 传 (*Server).ssoClient 的二级指针——
 	// WithSSOClient 在路由注册之后才调用，handler 每次请求时解引用，
@@ -197,7 +234,7 @@ func (s *Server) routes() {
 	registerReconciliationRoutes(s.mux, &reconciliationHandler{
 		db:  s.db,
 		log: s.log,
-	}, s.tm)
+	}, s.tm, s.tokenState)
 	// 管理端 API 前缀兜底：未匹配的路径统一返回 404 统一结构。
 	s.mux.HandleFunc("/api/v1/", s.handleAPIPrefix)
 }

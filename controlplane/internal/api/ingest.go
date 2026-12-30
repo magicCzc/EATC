@@ -779,6 +779,7 @@ func registerIngestRoutes(
 	mux *http.ServeMux,
 	h *ingestHandler,
 	tm *auth.TokenManager,
+	provider auth.StateProvider,
 ) {
 	// 摄取入口用服务令牌，不走用户 JWT。
 	mux.Handle("/api/v1/ingest/events", http.HandlerFunc(h.handleIngest))
@@ -786,7 +787,7 @@ func registerIngestRoutes(
 	// 凭证与价格管理走用户 JWT + 权限码。
 	guard := func(pattern, perm string, handler http.HandlerFunc) {
 		mux.Handle(pattern,
-			authenticate(tm, requirePermission(perm, handler)))
+			authenticate(tm, provider, requirePermission(perm, handler)))
 	}
 
 	guard("GET /api/v1/credentials", auth.PermCredentialRead,

@@ -38,6 +38,36 @@ export function refreshToken(refresh: string): Promise<LoginResponse> {
 }
 
 /**
+ * 登出：吊销服务端令牌。
+ *
+ * 参数说明：
+ *   - 无
+ *
+ * 返回说明：
+ *   - [Promise<void>] 登出完成
+ *
+ * 说明：
+ *
+ *	服务端会递增用户的令牌版本号，
+ *	使该用户的所有既有令牌（访问令牌与刷新令牌）立即失效。
+ *
+ *	异常情况：
+ *	  - 网络异常或令牌已失效：静默忽略。
+ *	    登出的目标是「让用户进不来」，
+ *	    即便服务端调用失败，本地会话也必须清除——
+ *	    否则用户会被卡在一个点了登出却仍登录着的状态。
+ */
+export async function logout(): Promise<void> {
+  try {
+    await apiFetch<{ revoked: boolean }>('/api/v1/auth/logout', {
+      method: 'POST',
+    })
+  } catch {
+    // 忽略错误：本地会话照常清除。
+  }
+}
+
+/**
  * 获取当前登录用户信息。
  *
  * 返回说明：

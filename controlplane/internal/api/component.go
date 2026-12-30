@@ -320,23 +320,24 @@ func registerComponentRoutes(
 	mux *http.ServeMux,
 	h *manageHandler,
 	tm *auth.TokenManager,
+	provider auth.StateProvider,
 ) {
 	// 查询需要 component:read。
 	mux.Handle("GET /api/v1/components",
-		authenticate(tm, requirePermission(auth.PermComponentRead,
+		authenticate(tm, provider, requirePermission(auth.PermComponentRead,
 			http.HandlerFunc(h.handleListComponentInstances))))
 	mux.Handle("GET /api/v1/components/{component_id}",
-		authenticate(tm, requirePermission(auth.PermComponentRead,
+		authenticate(tm, provider, requirePermission(auth.PermComponentRead,
 			http.HandlerFunc(h.handleGetComponentInstance))))
 
 	// 写入需要 component:write。
 	mux.Handle("POST /api/v1/components",
-		authenticate(tm, requirePermission(auth.PermComponentWrite,
+		authenticate(tm, provider, requirePermission(auth.PermComponentWrite,
 			http.HandlerFunc(h.handleCreateComponentInstance))))
 	mux.Handle("PUT /api/v1/components/{component_id}",
-		authenticate(tm, requirePermission(auth.PermComponentWrite,
+		authenticate(tm, provider, requirePermission(auth.PermComponentWrite,
 			http.HandlerFunc(h.handleUpdateComponentInstance))))
 	mux.Handle("DELETE /api/v1/components/{component_id}",
-		authenticate(tm, requirePermission(auth.PermComponentWrite,
+		authenticate(tm, provider, requirePermission(auth.PermComponentWrite,
 			http.HandlerFunc(h.handleDeleteComponentInstance))))
 }

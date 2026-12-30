@@ -52,6 +52,7 @@ func withPrincipal(ctx context.Context, p *auth.Principal) context.Context {
 //
 // 参数说明：
 //   - tm: [*auth.TokenManager] 令牌管理器
+//   - provider: [auth.StateProvider] 令牌状态提供者，为 nil 时跳过吊销校验
 //   - next: [http.Handler] 后续处理器
 //
 // 返回说明：
@@ -59,9 +60,23 @@ func withPrincipal(ctx context.Context, p *auth.Principal) context.Context {
 //
 // 说明：
 //
-//	缺少令牌、令牌格式非法、令牌过期都返回 401，
+//	缺少令牌、令牌格式非法、令牌过期、令牌已被吊销、
+//	用户已被禁用都返回 401，
 //	统一错误文案「未认证或令牌已过期」，不透露具体原因（避免信息泄露）。
-func authenticate(tm *auth.TokenManager, next http.Handler) http.Handler {
+//
+//	IMPORTANT: 吊销与状态校验是**每次请求都做**的。
+//	这意味着每个管理端请求会多一次数据库查询。
+//	取舍理由：控制面是管理端 API（人工操作、低 QPS），
+//	不是数据面热路径；用一点查询代价换取
+//	「禁用/改密/登出即刻生效」的安全语义是值得的。
+//	若将来控制面 QPS 涨到需要缓存的程度，
+//	可以在 provider 内部加短 TTL 缓存，
+//	但**不得**改成放行——吊销失效会让安全机制形同虚设。
+func authenticate(
+	tm *auth.TokenManager,
+	provider auth.StateProvider,
+	next http.Handler,
+) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requestID := r.Header.Get("X-Request-Id")
 
@@ -72,7 +87,10 @@ func authenticate(tm *auth.TokenManager, next http.Handler) http.Handler {
 			return
 		}
 
-		claims, err := tm.Parse(token, auth.TokenTypeAccess)
+		// Verify 在签名校验之外还会查库判断令牌是否被吊销、
+		// 用户是否仍可登录。
+		claims, err := tm.Verify(r.Context(), token,
+			auth.TokenTypeAccess, provider)
 		if err != nil {
 			writeError(w, http.StatusUnauthorized, CodeUnauthorized,
 				"未认证或令牌已过期", requestID)

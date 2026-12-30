@@ -1,8 +1,10 @@
 package auth
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -29,6 +31,17 @@ const (
 	ClaimTenantID = "tid"
 	// ClaimPermissions 是签发时刻快照的权限码集合。
 	ClaimPermissions = "perms"
+	// ClaimTokenVersion 是签发时刻的令牌版本号。
+	//
+	// 说明：
+	//
+	//	与数据库 users.token_version 对应：
+	//	校验时若两者不一致，说明该令牌已被吊销。
+	//
+	//	存量令牌没有这个声明，解析后为 0，
+	//	与迁移后的默认版本号 0 相等，故继续有效——
+	//	升级不会让所有人瞬间掉线。
+	ClaimTokenVersion = "ver"
 )
 
 // ErrInvalidToken 表示令牌无效（签名错误、格式错误或已过期）。
@@ -54,10 +67,35 @@ type Claims struct {
 	TokenType string `json:"typ"`
 	// Username 是用户名，便于日志排查。
 	Username string `json:"username,omitempty"`
+	// TokenVersion 是签发时刻的令牌版本号。
+	//
+	// 说明：
+	//
+	//	用于吊销校验：与数据库中的当前版本号不一致，
+	//	说明该令牌已被显式吊销（登出、改密、禁用等）。
+	TokenVersion int64 `json:"ver,omitempty"`
 
 	// jwt.RegisteredClaims 提供标准声明。
 	jwt.RegisteredClaims
 }
+
+// ErrTokenRevoked 表示令牌已被吊销。
+//
+// 说明：
+//
+//	与 ErrInvalidToken 分开：
+//	调用方据此可以区分「令牌本身有问题（签名错、过期）」
+//	与「令牌有效但被主动作废」，
+//	前者可能是攻击流量，后者是正常的生命周期管理。
+var ErrTokenRevoked = errors.New("令牌已被吊销")
+
+// ErrUserInactive 表示用户已被禁用或锁定。
+//
+// 说明：
+//
+//	用户在令牌有效期内被禁用时，其令牌必须立即失效。
+//	这是安全刚需：禁用动作若拦不住已在用的人，就形同虚设。
+var ErrUserInactive = errors.New("用户已被禁用或锁定")
 
 // TokenManager 负责令牌签发与校验。
 type TokenManager struct {
@@ -116,6 +154,7 @@ func NewTokenManager(
 //   - permissions: []string 权限码集合
 //   - tokenType: [string] 令牌类型（access/refresh）
 //   - ttl: [time.Duration] 有效期，为 0 时用类型对应的默认值
+//   - tokenVersion: [int64] 签发时刻的令牌版本号，写入载荷供吊销校验
 //
 // 返回说明：
 //   - [string] 签名后的 JWT 字符串
@@ -124,7 +163,13 @@ func NewTokenManager(
 // 使用示例：
 //
 //	>>> tm, _ := auth.NewTokenManager("0123456789abcdef0123", time.Hour, 24*time.Hour, "eatc")
-//	>>> tok, err := tm.Issue(1, "admin", 0, []string{"org:tenant:read"}, auth.TokenTypeAccess, 0)
+//	>>> tok, err := tm.Issue(1, "admin", 0, []string{"org:tenant:read"}, auth.TokenTypeAccess, 0, 0)
+//
+// 说明：
+//
+//	tokenVersion 由调用方从数据库读取后传入。
+//	放在调用方而非内部查询，是为了让签发路径保持无数据库依赖——
+//	auth 包不该知道数据库的存在。
 func (m *TokenManager) Issue(
 	userID int64,
 	username string,
@@ -132,6 +177,7 @@ func (m *TokenManager) Issue(
 	permissions []string,
 	tokenType string,
 	ttl time.Duration,
+	tokenVersion int64,
 ) (string, error) {
 	if ttl == 0 {
 		switch tokenType {
@@ -150,6 +196,8 @@ func (m *TokenManager) Issue(
 		Permissions: permissions,
 		TokenType:   tokenType,
 		Username:    username,
+		// 写入版本号：校验时与数据库当前值比对，不一致即已吊销。
+		TokenVersion: tokenVersion,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Subject:   fmt.Sprintf("%d", userID),
 			Issuer:    m.issuer,
@@ -226,4 +274,104 @@ func (m *TokenManager) AccessTTL() time.Duration {
 //   - [time.Duration] 有效期
 func (m *TokenManager) RefreshTTL() time.Duration {
 	return m.refreshTTL
+}
+
+// TokenState 是令牌校验所需的外部状态。
+//
+// 说明：
+//
+//	由调用方（通常是存储层）提供，
+//	auth 包据此判断令牌是否仍可使用。
+type TokenState struct {
+	// Active 表示用户是否仍可登录。
+	Active bool
+	// TokenVersion 是数据库中当前的令牌版本号。
+	TokenVersion int64
+}
+
+// StateProvider 提供令牌校验所需的外部状态。
+//
+// 说明：
+//
+//	抽象成接口而不是直接依赖数据库：
+//	auth 包保持无存储依赖，
+//	既便于单测（塞个假实现即可），
+//	也避免出现「auth → store → auth」的循环依赖。
+type StateProvider interface {
+	// TokenStateOf 返回指定用户的令牌状态。
+	//
+	// 参数说明：
+	//   - ctx: [context.Context] 上下文
+	//   - userID: [int64] 用户 ID
+	//
+	// 返回说明：
+	//   - [TokenState] 令牌状态
+	//   - [error] 查询失败时的错误
+	TokenStateOf(
+		ctx context.Context,
+		userID int64,
+	) (TokenState, error)
+}
+
+// Verify 解析令牌并校验其是否仍可使用。
+//
+// 参数说明：
+//   - ctx: [context.Context] 上下文
+//   - tokenString: [string] JWT 字符串
+//   - expectType: [string] 期望的令牌类型，空表示不校验类型
+//   - provider: [StateProvider] 外部状态提供者，为 nil 时跳过吊销校验
+//
+// 返回说明：
+//   - [*Claims] 令牌载荷
+//   - [error] 校验失败时的错误
+//
+// 异常情况：
+//   - 签名不匹配、格式非法、已过期：返回 ErrInvalidToken。
+//   - 令牌类型与期望不符：返回 ErrInvalidToken。
+//   - 用户已被禁用或锁定：返回 ErrUserInactive。
+//   - 令牌版本号与数据库不一致（已被吊销）：返回 ErrTokenRevoked。
+//   - 查询外部状态失败：返回该错误（不放行）。
+//
+// 说明：
+//
+//	这是带吊销校验的完整校验入口，
+//	管理端每个受保护请求都应走这里。
+//
+//	WHY 外部状态失败时不放行（fail-closed）：
+//	查不到状态就无法判断令牌是否被吊销，
+//	此时放行等于把「数据库抖动」变成「安全后门」——
+//	攻击者只要让查询失败就能绕过吊销。
+//	宁可拒绝一次合法请求，也不能让吊销机制形同虚设。
+func (m *TokenManager) Verify(
+	ctx context.Context,
+	tokenString, expectType string,
+	provider StateProvider,
+) (*Claims, error) {
+	claims, err := m.Parse(tokenString, expectType)
+	if err != nil {
+		return nil, err
+	}
+	if provider == nil {
+		// 未配置状态提供者：只做签名与类型校验。
+		// 仅供单测与「不需要吊销」的场景使用。
+		return claims, nil
+	}
+
+	userID, err := strconv.ParseInt(claims.Subject, 10, 64)
+	if err != nil {
+		return nil, fmt.Errorf("%w: 令牌主体非法", ErrInvalidToken)
+	}
+
+	state, err := provider.TokenStateOf(ctx, userID)
+	if err != nil {
+		// fail-closed：查不到状态就拒绝。
+		return nil, fmt.Errorf("查询令牌状态失败: %w", err)
+	}
+	if !state.Active {
+		return nil, ErrUserInactive
+	}
+	if state.TokenVersion != claims.TokenVersion {
+		return nil, ErrTokenRevoked
+	}
+	return claims, nil
 }

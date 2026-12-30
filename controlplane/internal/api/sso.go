@@ -190,14 +190,14 @@ func (h *ssoHandler) handleCallback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	accessToken, err := h.tm.Issue(user.ID, user.Username, tenantID,
-		perms, auth.TokenTypeAccess, 0)
+		perms, auth.TokenTypeAccess, 0, user.TokenVersion)
 	if err != nil {
 		h.log.Error("签发访问令牌失败", "error", err)
 		redirectSSOFailure(w, r, "服务内部错误")
 		return
 	}
 	refreshToken, err := h.tm.Issue(user.ID, user.Username, tenantID,
-		perms, auth.TokenTypeRefresh, 0)
+		perms, auth.TokenTypeRefresh, 0, user.TokenVersion)
 	if err != nil {
 		h.log.Error("签发刷新令牌失败", "error", err)
 		redirectSSOFailure(w, r, "服务内部错误")

@@ -11,7 +11,7 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { fetchMe, login as loginApi } from '../api/auth'
+import { fetchMe, login as loginApi, logout as logoutApi } from '../api/auth'
 import {
   clearSession,
   getAccessToken,
@@ -113,6 +113,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   )
 
   const logout = useCallback(() => {
+    // 先吊销服务端令牌，再清本地会话。
+    //
+    // 说明：
+    //
+    //	服务端递增令牌版本号后，
+    //	该用户的所有既有令牌立即失效——
+    //	不只是清掉本浏览器的 localStorage。
+    //
+    //	WHY 要调服务端：
+    //	仅清本地的话，令牌在服务端仍然有效到过期，
+    //	拿到令牌副本的人（浏览器同步、磁盘残留、截图）不受影响。
+    //
+    //	注意：即便服务端调用失败也照常清本地，
+    //	避免用户被卡在「点了登出却仍登录着」的状态。
+    void logoutApi()
     clearSession()
     setUser(null)
     setTenantId(0)

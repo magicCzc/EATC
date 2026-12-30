@@ -17,12 +17,31 @@ type authHandler struct {
 	db *store.DB
 	// tm 是令牌管理器。
 	tm *auth.TokenManager
+	// tokenState 是令牌状态提供者，用于吊销校验。
+	//
+	// 说明：
+	//
+	//	为 nil 时跳过吊销校验（仅限本机调试）。
+	tokenState auth.StateProvider
 	// log 是结构化日志器。
 	log interface {
 		Info(msg string, args ...any)
 		Error(msg string, args ...any)
 		Warn(msg string, args ...any)
 	}
+}
+
+// provider 返回令牌状态提供者。
+//
+// 返回说明：
+//   - [auth.StateProvider] 令牌状态提供者
+//
+// 说明：
+//
+//	包成方法而不是直接用字段，
+//	是为了在字段为 nil 时仍能安全传给 Verify（它会跳过吊销校验）。
+func (h *authHandler) provider() auth.StateProvider {
+	return h.tokenState
 }
 
 // loginRequest 是登录请求体。
@@ -136,8 +155,10 @@ func (h *authHandler) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 签发令牌：把当前令牌版本号写进载荷，
+	// 供后续校验时判断该令牌是否已被吊销。
 	accessToken, err := h.tm.Issue(user.ID, user.Username, tenantID,
-		perms, auth.TokenTypeAccess, 0)
+		perms, auth.TokenTypeAccess, 0, user.TokenVersion)
 	if err != nil {
 		h.log.Error("签发访问令牌失败", "error", err)
 		writeError(w, http.StatusInternalServerError, CodeInternal,
@@ -145,7 +166,7 @@ func (h *authHandler) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	refreshToken, err := h.tm.Issue(user.ID, user.Username, tenantID,
-		perms, auth.TokenTypeRefresh, 0)
+		perms, auth.TokenTypeRefresh, 0, user.TokenVersion)
 	if err != nil {
 		h.log.Error("签发刷新令牌失败", "error", err)
 		writeError(w, http.StatusInternalServerError, CodeInternal,
@@ -196,7 +217,13 @@ func (h *authHandler) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	claims, err := h.tm.Parse(req.RefreshToken, auth.TokenTypeRefresh)
+	// IMPORTANT: 刷新令牌也要过吊销校验。
+	//
+	//	只校验访问令牌是不够的：
+	//	若刷新令牌不校验，用户被吊销后仍能用它换出新访问令牌，
+	//	吊销形同虚设。
+	claims, err := h.tm.Verify(r.Context(), req.RefreshToken,
+		auth.TokenTypeRefresh, h.provider())
 	if err != nil {
 		writeError(w, http.StatusUnauthorized, CodeUnauthorized,
 			"刷新令牌无效或已过期", requestID)
@@ -231,8 +258,15 @@ func (h *authHandler) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 用数据库中的当前版本号签发新令牌。
+	//
+	// IMPORTANT: 不能沿用旧令牌里的版本号。
+	// 若用户在刷新期间被吊销过（版本号已递增），
+	// Verify 阶段就已经拦下了；
+	// 万一放行，也必须用当前版本号签发，
+	// 不能让新令牌携带过期版本号。
 	accessToken, err := h.tm.Issue(user.ID, user.Username, claims.TenantID,
-		perms, auth.TokenTypeAccess, 0)
+		perms, auth.TokenTypeAccess, 0, user.TokenVersion)
 	if err != nil {
 		h.log.Error("签发访问令牌失败", "error", err)
 		writeError(w, http.StatusInternalServerError, CodeInternal,
@@ -240,7 +274,7 @@ func (h *authHandler) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	refreshToken, err := h.tm.Issue(user.ID, user.Username, claims.TenantID,
-		perms, auth.TokenTypeRefresh, 0)
+		perms, auth.TokenTypeRefresh, 0, user.TokenVersion)
 	if err != nil {
 		h.log.Error("签发刷新令牌失败", "error", err)
 		writeError(w, http.StatusInternalServerError, CodeInternal,
@@ -257,6 +291,53 @@ func (h *authHandler) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		Username:     user.Username,
 		TenantID:     claims.TenantID,
 		Permissions:  perms,
+	})
+}
+
+// handleLogout 登出：吊销当前用户的所有令牌。
+//
+// 参数说明：
+//   - w: [http.ResponseWriter] 响应写入器
+//   - r: [*http.Request] 请求
+//
+// 说明：
+//
+//	递增用户的令牌版本号即可让该用户的所有既有令牌
+//	（访问令牌与刷新令牌）立即失效。
+//
+//	IMPORTANT: 本接口吊销的是该用户的**全部**会话，
+//	不是仅当前浏览器。
+//	这是刻意的取舍：
+//	  - 逐个会话吊销需要 jti 黑名单表 + 清理机制，
+//	    复杂度与收益不成比例；
+//	  - 管理端通常一人一浏览器，全量吊销更安全
+//	    （用户点「登出」的直觉是「把我踢出去」，
+//	    而不是「只踢掉这一个标签页」）。
+//
+//	若将来确需多会话并存且独立登出，
+//	再叠加 jti 黑名单即可，两套机制不冲突。
+func (h *authHandler) handleLogout(w http.ResponseWriter, r *http.Request) {
+	requestID := r.Header.Get("X-Request-Id")
+	p, ok := PrincipalFromContext(r.Context())
+	if !ok {
+		writeError(w, http.StatusUnauthorized, CodeUnauthorized,
+			"未认证或令牌已过期", requestID)
+		return
+	}
+
+	version, err := h.db.BumpUserTokenVersion(r.Context(), p.UserID)
+	if err != nil {
+		h.log.Error("吊销令牌失败", "error", err, "user_id", p.UserID)
+		writeError(w, http.StatusInternalServerError, CodeInternal,
+			"服务内部错误", requestID)
+		return
+	}
+
+	h.log.Info("用户登出，令牌已吊销",
+		"user_id", p.UserID, "token_version", version)
+	writeOK(w, requestID, map[string]any{
+		"revoked":       true,
+		"token_version": version,
 	})
 }
 
@@ -476,6 +557,7 @@ func registerAuthRoutes(
 	mux *http.ServeMux,
 	h *authHandler,
 	tm *auth.TokenManager,
+	provider auth.StateProvider,
 ) {
 	// 登录与刷新不需要认证。
 	mux.HandleFunc("POST /api/v1/auth/login", h.handleLogin)
@@ -484,8 +566,15 @@ func registerAuthRoutes(
 	// 以下接口需要有效访问令牌。
 	authed := func(pattern string, handler http.HandlerFunc,
 		perm string) {
-		mux.Handle(pattern, authenticate(tm, requirePermission(perm, handler)))
+		mux.Handle(pattern, authenticate(tm, provider,
+			requirePermission(perm, handler)))
 	}
 	authed("GET /api/v1/auth/me", h.handleMe, auth.PermMemberRead)
 	authed("GET /api/v1/roles", h.handleListRoles, auth.PermMemberRead)
+
+	// 登出需要有效访问令牌，但**不需要**任何权限码——
+	// 用户对自己的会话有天然的操作权，
+	// 不该被「角色是否含某权限」卡住。
+	mux.Handle("POST /api/v1/auth/logout",
+		authenticate(tm, provider, http.HandlerFunc(h.handleLogout)))
 }

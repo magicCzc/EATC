@@ -448,12 +448,13 @@ func registerReconciliationRoutes(
 	mux *http.ServeMux,
 	h *reconciliationHandler,
 	tm *auth.TokenManager,
+	provider auth.StateProvider,
 ) {
 	// guard 包装：认证 + 权限，与 manage/ingest 的写法一致。
 	guard := func(pattern, perm string,
 		handler http.HandlerFunc) {
 		mux.Handle(pattern,
-			authenticate(tm, requirePermission(perm, handler)))
+			authenticate(tm, provider, requirePermission(perm, handler)))
 	}
 
 	// 写操作需要 cost:reconcile:write。

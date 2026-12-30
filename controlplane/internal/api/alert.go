@@ -341,11 +341,12 @@ func registerAlertRoutes(
 	mux *http.ServeMux,
 	h *manageHandler,
 	tm *auth.TokenManager,
+	provider auth.StateProvider,
 ) {
 	guard := func(pattern, perm string,
 		handler http.HandlerFunc) {
 		mux.Handle(pattern,
-			authenticate(tm, requirePermission(perm, handler)))
+			authenticate(tm, provider, requirePermission(perm, handler)))
 	}
 
 	guard("GET /api/v1/alert/rules", auth.PermAlertRead,

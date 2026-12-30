@@ -108,7 +108,7 @@ func TestTokenIssueAndParse(t *testing.T) {
 	}
 
 	perms := []string{"org:tenant:read", "org:department:write"}
-	token, err := tm.Issue(42, "alice", 7, perms, TokenTypeAccess, 0)
+	token, err := tm.Issue(42, "alice", 7, perms, TokenTypeAccess, 0, 0)
 	if err != nil {
 		t.Fatalf("签发令牌失败: %v", err)
 	}
@@ -142,7 +142,7 @@ func TestTokenTypeMismatch(t *testing.T) {
 		t.Fatalf("创建令牌管理器失败: %v", err)
 	}
 
-	refresh, err := tm.Issue(1, "alice", 0, nil, TokenTypeRefresh, 0)
+	refresh, err := tm.Issue(1, "alice", 0, nil, TokenTypeRefresh, 0, 0)
 	if err != nil {
 		t.Fatalf("签发刷新令牌失败: %v", err)
 	}
@@ -150,7 +150,7 @@ func TestTokenTypeMismatch(t *testing.T) {
 		t.Fatal("刷新令牌不应能按访问令牌解析")
 	}
 
-	access, err := tm.Issue(1, "alice", 0, nil, TokenTypeAccess, 0)
+	access, err := tm.Issue(1, "alice", 0, nil, TokenTypeAccess, 0, 0)
 	if err != nil {
 		t.Fatalf("签发访问令牌失败: %v", err)
 	}
@@ -167,7 +167,7 @@ func TestTokenTamperedSignature(t *testing.T) {
 	}
 
 	token, err := tm.Issue(1, "alice", 0, []string{"org:tenant:read"},
-		TokenTypeAccess, 0)
+		TokenTypeAccess, 0, 0)
 	if err != nil {
 		t.Fatalf("签发令牌失败: %v", err)
 	}
@@ -194,7 +194,7 @@ func TestTokenWrongSecret(t *testing.T) {
 		t.Fatalf("创建令牌管理器失败: %v", err)
 	}
 
-	token, err := tmA.Issue(1, "alice", 0, nil, TokenTypeAccess, 0)
+	token, err := tmA.Issue(1, "alice", 0, nil, TokenTypeAccess, 0, 0)
 	if err != nil {
 		t.Fatalf("签发令牌失败: %v", err)
 	}
@@ -211,7 +211,7 @@ func TestTokenExpired(t *testing.T) {
 	}
 
 	// 签发一个已经过期的令牌（TTL 为负）。
-	token, err := tm.Issue(1, "alice", 0, nil, TokenTypeAccess, -time.Minute)
+	token, err := tm.Issue(1, "alice", 0, nil, TokenTypeAccess, -time.Minute, 0)
 	if err != nil {
 		t.Fatalf("签发令牌失败: %v", err)
 	}

@@ -573,6 +573,7 @@ func registerCatalogRoutes(
 	mux *http.ServeMux,
 	h *manageHandler,
 	tm *auth.TokenManager,
+	provider auth.StateProvider,
 ) {
 	// guard 统一挂载「认证 + 权限校验」两层中间件。
 	//
@@ -582,7 +583,7 @@ func registerCatalogRoutes(
 	guard := func(pattern, perm string,
 		handler http.HandlerFunc) {
 		mux.Handle(pattern,
-			authenticate(tm, requirePermission(perm, handler)))
+			authenticate(tm, provider, requirePermission(perm, handler)))
 	}
 
 	// 供应商。

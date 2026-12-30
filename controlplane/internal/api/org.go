@@ -416,50 +416,51 @@ func registerOrgRoutes(
 	mux *http.ServeMux,
 	h *orgHandler,
 	tm *auth.TokenManager,
+	provider auth.StateProvider,
 ) {
 	// 认证 + 权限 + 租户边界三层包装。
 	// 说明：企业列表是平台级视图，只有平台管理员可读全部企业；
 	//       普通主体只能看到自己所属企业（由数据层按主体过滤）。
 	mux.Handle("POST /api/v1/tenants",
-		authenticate(tm, requirePermission(auth.PermTenantWrite,
+		authenticate(tm, provider, requirePermission(auth.PermTenantWrite,
 			http.HandlerFunc(h.handleCreateTenant))))
 	mux.Handle("GET /api/v1/tenants",
-		authenticate(tm, requirePermission(auth.PermTenantRead,
+		authenticate(tm, provider, requirePermission(auth.PermTenantRead,
 			http.HandlerFunc(h.handleListTenants))))
 
 	mux.Handle("POST /api/v1/tenants/{tenant_id}/departments",
-		authenticate(tm, requirePermission(auth.PermDepartmentWrite,
+		authenticate(tm, provider, requirePermission(auth.PermDepartmentWrite,
 			requireTenantAccess(http.HandlerFunc(h.handleCreateDepartment)))))
 	mux.Handle("GET /api/v1/tenants/{tenant_id}/departments",
-		authenticate(tm, requirePermission(auth.PermDepartmentRead,
+		authenticate(tm, provider, requirePermission(auth.PermDepartmentRead,
 			requireTenantAccess(http.HandlerFunc(h.handleListDepartments)))))
 	mux.Handle("DELETE /api/v1/tenants/{tenant_id}/departments/{department_id}",
-		authenticate(tm, requirePermission(auth.PermDepartmentWrite,
+		authenticate(tm, provider, requirePermission(auth.PermDepartmentWrite,
 			requireTenantAccess(http.HandlerFunc(h.handleDeleteDepartment)))))
 
 	mux.Handle("POST /api/v1/tenants/{tenant_id}/projects",
-		authenticate(tm, requirePermission(auth.PermProjectWrite,
+		authenticate(tm, provider, requirePermission(auth.PermProjectWrite,
 			requireTenantAccess(http.HandlerFunc(h.handleCreateProject)))))
 	mux.Handle("GET /api/v1/tenants/{tenant_id}/projects",
-		authenticate(tm, requirePermission(auth.PermProjectRead,
+		authenticate(tm, provider, requirePermission(auth.PermProjectRead,
 			requireTenantAccess(http.HandlerFunc(h.handleListProjects)))))
 	mux.Handle("DELETE /api/v1/tenants/{tenant_id}/projects/{project_id}",
-		authenticate(tm, requirePermission(auth.PermProjectWrite,
+		authenticate(tm, provider, requirePermission(auth.PermProjectWrite,
 			requireTenantAccess(http.HandlerFunc(h.handleDeleteProject)))))
 
 	mux.Handle("POST /api/v1/tenants/{tenant_id}/applications",
-		authenticate(tm, requirePermission(auth.PermApplicationWrite,
+		authenticate(tm, provider, requirePermission(auth.PermApplicationWrite,
 			requireTenantAccess(http.HandlerFunc(h.handleCreateApplication)))))
 	mux.Handle("GET /api/v1/tenants/{tenant_id}/applications",
-		authenticate(tm, requirePermission(auth.PermApplicationRead,
+		authenticate(tm, provider, requirePermission(auth.PermApplicationRead,
 			requireTenantAccess(http.HandlerFunc(h.handleListApplications)))))
 	mux.Handle("DELETE /api/v1/tenants/{tenant_id}/applications/{application_id}",
-		authenticate(tm, requirePermission(auth.PermApplicationWrite,
+		authenticate(tm, provider, requirePermission(auth.PermApplicationWrite,
 			requireTenantAccess(http.HandlerFunc(h.handleDeleteApplication)))))
 
 	// 主体链路查询：需要查看权限，租户边界由数据层链路本身保证
 	// （链路必定包含企业根，跨租户 ID 查不到）。
 	mux.Handle("GET /api/v1/subjects/{subject_type}/{subject_id}/chain",
-		authenticate(tm, requirePermission(auth.PermApplicationRead,
+		authenticate(tm, provider, requirePermission(auth.PermApplicationRead,
 			http.HandlerFunc(h.handleSubjectChain))))
 }

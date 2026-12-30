@@ -109,8 +109,9 @@ func registerAnalyticsRoutes(
 	mux *http.ServeMux,
 	h *manageHandler,
 	tm *auth.TokenManager,
+	provider auth.StateProvider,
 ) {
 	mux.Handle("GET /api/v1/analytics/overview",
-		authenticate(tm, requirePermission(auth.PermUsageRead,
+		authenticate(tm, provider, requirePermission(auth.PermUsageRead,
 			http.HandlerFunc(h.handleQueryAnalytics))))
 }

@@ -891,6 +891,26 @@ func (h *manageHandler) handleRemoveMember(
 		writeStoreError(w, err, h.log, requestID, "移除成员失败")
 		return
 	}
+
+	// IMPORTANT: 移除成员后必须吊销该用户的令牌。
+	//
+	//	权限是签发时刻快照进令牌的，
+	//	不移除成员关系的话，
+	//	被移除的用户手里的令牌仍带着旧权限，
+	//	可以继续访问到令牌自然过期为止。
+	//	吊销后他必须重新登录，
+	//	新令牌才会反映「已无该角色」的事实。
+	//
+	//	注意吊销失败不阻断操作：
+	//	成员关系已在数据库层面移除，
+	//	权限检查走的是实时查询（ListUserPermissions），
+	//	令牌里的权限快照只是残留。
+	//	吊销失败记日志即可，不该让管理员看到操作失败。
+	if _, err := h.db.BumpUserTokenVersion(r.Context(), userID); err != nil {
+		h.log.Warn("移除成员后吊销令牌失败", "error", err,
+			"user_id", userID)
+	}
+
 	h.audit(r, p, tenantID, "member.remove", "membership",
 		strconv.FormatInt(userID, 10), "")
 	writeOK(w, requestID, map[string]any{"removed": true})
@@ -1120,12 +1140,13 @@ func registerManageRoutes(
 	mux *http.ServeMux,
 	h *manageHandler,
 	tm *auth.TokenManager,
+	provider auth.StateProvider,
 ) {
 	// guard 包装：认证 + 权限。
 	guard := func(pattern, perm string,
 		handler http.HandlerFunc) {
 		mux.Handle(pattern,
-			authenticate(tm, requirePermission(perm, handler)))
+			authenticate(tm, provider, requirePermission(perm, handler)))
 	}
 
 	// 用量与成本。
