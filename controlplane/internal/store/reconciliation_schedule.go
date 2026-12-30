@@ -207,6 +207,169 @@ WHERE id = $1`
 	return nil
 }
 
+// UpdateReconciliationScheduleSettings 更新调度规则的配置项。
+//
+// 参数说明：
+//   - ctx: [context.Context] 上下文
+//   - s: [*ReconciliationSchedule] 待更新的规则（按 ID 定位）
+//
+// 返回说明：
+//   - [error] 执行失败时的错误
+//
+// 说明：
+//
+//	只写「配置类」字段，不碰 last_run_at / last_status / last_error。
+//
+// WHY 需要这个方法：
+//
+//	管理端编辑规则时，会先读出当前规则再回写。
+//	若把读出来的 last_* 字段一并写回，
+//	就形成「读-改-写」竞争——
+//	调度器刚跑完把 last_status 写成 success，
+//	管理端基于更早的读快照回写，会把 success 覆盖成空值。
+//	表现为「明明跑成功了，界面上却显示没有执行记录」。
+//
+//	调度器的执行结果由 UpdateReconciliationScheduleResult 独立写入，
+//	管理端不参与，两条路径互不干扰。
+//
+//	与 UpdateReconciliationSchedule 的区别：
+//	后者是无条件覆盖写（含 last_* 与 next_run_at），
+//	保留给需要完整替换语义的场景。
+func (d *DB) UpdateReconciliationScheduleSettings(
+	ctx context.Context, s *ReconciliationSchedule,
+) error {
+	const update = `
+UPDATE reconciliation_schedules
+SET name = $2,
+    period_offset_days = $3,
+    day_of_month = $4,
+    run_hour = $5,
+    bill_source_url = $6,
+    bill_source_file = $7,
+    source_name = $8,
+    currency = $9,
+    enabled = $10,
+    next_run_at = $11,
+    updated_at = now()
+WHERE id = $1`
+
+	if _, err := d.pool.Exec(ctx, update,
+		s.ID, s.Name, s.PeriodOffsetDays, s.DayOfMonth, s.RunHour,
+		s.BillSourceURL, s.BillSourceFile, s.SourceName, s.Currency,
+		s.Enabled, s.NextRunAt); err != nil {
+		return fmt.Errorf("更新对账调度规则配置失败: %w", err)
+	}
+	return nil
+}
+
+// AdvanceReconciliationSchedule 推进调度规则的下次运行时间。
+//
+// 参数说明：
+//   - ctx: [context.Context] 上下文
+//   - id: [int64] 规则 ID
+//   - expectedNextRunAt: [*time.Time] 调用方读到的 next_run_at 原值
+//   - nextRunAt: [*time.Time] 新的下次运行时间
+//   - lastRunAt: [*time.Time] 本次运行时间
+//   - lastStatus: [string] 本次运行状态
+//   - lastError: [string] 本次运行错误信息
+//
+// 返回说明：
+//   - [bool] true 表示本次成功推进；false 表示规则已被他人推进
+//   - [error] 执行失败时的错误
+//
+// 说明：
+//
+//	这是调度器的「乐观锁」写入，与通用更新分开。
+//
+// WHY 需要条件更新：
+//
+//	UpdateReconciliationSchedule 是无条件覆盖写，
+//	两个执行者读到同样的 next_run_at、各自算出新值后先后写入，
+//	后者会覆盖前者——
+//	数据上「结果正确」，但外部账单已经被下载了两次。
+//
+//	加上 `WHERE next_run_at = $expected` 后，
+//	只有第一个写入者能让受影响行数为 1，
+//	第二个写入者拿到 0 行，据此知道自己该跳过。
+//
+//	这与调度器的领导者锁构成两层防护：
+//	  - 领导者锁保证「同一时刻只有一个副本在跑」（减少无谓开销）；
+//	  - 乐观锁保证「同一条规则不会被执行两次」（结果正确性）。
+//
+//	只靠领导者锁是不够的：
+//	leader 崩溃后锁被释放，新 leader 接手时，
+//	上一任可能刚好已经把 next_run_at 推走了但账单还没对完。
+//	此时乐观锁让新 leader 发现「这条已被推进过」而跳过。
+func (d *DB) AdvanceReconciliationSchedule(
+	ctx context.Context,
+	id int64,
+	expectedNextRunAt *time.Time,
+	nextRunAt *time.Time,
+	lastRunAt *time.Time,
+	lastStatus string,
+	lastError string,
+) (bool, error) {
+	const update = `
+UPDATE reconciliation_schedules
+SET next_run_at = $3,
+    last_run_at = $4,
+    last_status = $5,
+    last_error = $6,
+    updated_at = now()
+WHERE id = $1
+  AND next_run_at IS NOT DISTINCT FROM $2`
+
+	tag, err := d.pool.Exec(ctx, update,
+		id, expectedNextRunAt, nextRunAt, lastRunAt, lastStatus, lastError)
+	if err != nil {
+		return false, fmt.Errorf("推进对账调度规则失败: %w", err)
+	}
+	// 受影响行数为 0 = next_run_at 已被他人改动，本执行者应放弃。
+	return tag.RowsAffected() > 0, nil
+}
+
+// UpdateReconciliationScheduleResult 回写调度规则的执行结果。
+//
+// 参数说明：
+//   - ctx: [context.Context] 上下文
+//   - id: [int64] 规则 ID
+//   - lastRunAt: [*time.Time] 本次运行时间
+//   - lastStatus: [string] 执行状态（success / failed / skipped）
+//   - lastError: [string] 错误信息，成功时为空
+//
+// 返回说明：
+//   - [error] 执行失败时的错误
+//
+// 说明：
+//
+//	与 UpdateReconciliationSchedule 分开的原因：
+//	通用更新会连带写 next_run_at，
+//	而调度流程里 next_run_at 已由乐观锁推进单独写入，
+//	这里再写一次会用陈旧值覆盖掉别人的推进结果。
+//
+//	本方法只更新「执行结果」相关字段，不碰 next_run_at。
+func (d *DB) UpdateReconciliationScheduleResult(
+	ctx context.Context,
+	id int64,
+	lastRunAt *time.Time,
+	lastStatus string,
+	lastError string,
+) error {
+	const update = `
+UPDATE reconciliation_schedules
+SET last_run_at = $2,
+    last_status = $3,
+    last_error = $4,
+    updated_at = now()
+WHERE id = $1`
+
+	if _, err := d.pool.Exec(ctx, update,
+		id, lastRunAt, lastStatus, lastError); err != nil {
+		return fmt.Errorf("回写对账调度执行结果失败: %w", err)
+	}
+	return nil
+}
+
 // DeleteReconciliationSchedule 删除调度规则。
 //
 // 参数说明：

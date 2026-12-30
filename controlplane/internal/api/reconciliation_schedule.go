@@ -258,12 +258,15 @@ func (h *reconciliationHandler) handleUpdateSchedule(
 	// 允许改会让「平台级规则」被悄悄降级成某租户私有规则。
 	updated.ID = existing.ID
 	updated.TenantID = existing.TenantID
-	updated.LastRunAt = existing.LastRunAt
-	updated.LastStatus = existing.LastStatus
-	updated.LastError = existing.LastError
 	updated.NextRunAt = ptrTime(nextScheduleRun(updated, time.Now()))
 
-	if err := h.db.UpdateReconciliationSchedule(r.Context(), updated); err != nil {
+	// NOTE: 这里刻意不回写 last_run_at / last_status / last_error。
+	//   管理端是「读-改-写」，若把读到的执行结果一并写回，
+	//   会与调度器的执行结果写入形成竞争——
+	//   调度器刚跑完写入 success，管理端基于更早的快照回写就把它抹掉了。
+	//   执行结果由调度器独占写入，管理端只改配置。
+	if err := h.db.UpdateReconciliationScheduleSettings(
+		r.Context(), updated); err != nil {
 		h.log.Error("更新对账调度规则失败", "error", err)
 		writeError(w, http.StatusInternalServerError, CodeInternal,
 			"服务内部错误", requestID)
