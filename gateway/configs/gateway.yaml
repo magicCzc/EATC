@@ -84,6 +84,18 @@ upstreams:
     #   生产环境：设置环境变量 EATC_UPSTREAM_CREDENTIAL
     #   本机开发：运行 scripts/setup-newapi-channel.ps1 后把 appKey 填入下方，
     #             或同样通过 EATC_UPSTREAM_CREDENTIAL 注入。
+    #
+    # 静态数据加密（信封加密，可选）：
+    #   本值允许填 enc:v1: 形式的信封密文（配置中心导出的密文原样粘贴即可），
+    #   网关加载时用主密钥环解密，进程内存中始终是明文，转发链路无感知。
+    #   主密钥通过环境变量注入，绝不进配置文件：
+    #     EATC_MASTER_KEY="<kid1>:<base64-32字节>[,<kid2>:<base64-32字节>...]"
+    #   逗号分隔，第一把为活跃加密钥，其余仅可解密（主密钥轮换过渡）。
+    #   生成示例（openssl rand -base64 32）：
+    #     EATC_MASTER_KEY="v2026:<base64 输出>"
+    #   带密文前缀但未配置 EATC_MASTER_KEY 时网关拒绝启动（fail-closed）——
+    #   宁可起不来，也不带错凭据转发。
+    #   未加密的存量明文凭据照常工作，升级无需一次性迁移。
     credential: "${EATC_UPSTREAM_CREDENTIAL:-}"
 
 routes:
@@ -315,6 +327,45 @@ telemetry:
   # 本地兜底目录：控制面不可用时事件暂存于此，恢复后重投。
   # 相对路径以本配置文件所在目录为基准解析。
   spool_dir: "../../runtime/spool"
+
+# 链路追踪导出（OTLP/HTTP JSON）
+#
+# 说明：
+#   链路追踪像快递单号：trace_id 是「整条调用链的运单号」，
+#   一个请求经过的每一站（业务应用 → 网关 → 上游模型）都挂着
+#   同一个单号，出问题时按单号一查，哪一站慢了、哪一站丢了件
+#   一目了然。没有它，排障就像对着一堆互不相干的纸箱
+#   猜哪箱才是你的。
+#
+# 协议：OTLP/HTTP JSON（POST {endpoint}/v1/traces，
+#   Content-Type: application/json），OpenTelemetry 官方规范，
+#   Jaeger / Tempo / SigNoz 等后端都可接。
+#   端点一般指向 OpenTelemetry Collector 的 4318 端口
+#   （HTTP 接收器；gRPC 接收器是 4317，别配错）。
+#
+# IMPORTANT: 上报是尽力而为的观测行为——Collector 挂了
+#   只丢数据不丢请求，绝不影响转发链路
+#   （与上方 telemetry 段同一条红线）。
+otlp:
+  # 总开关：默认关闭，接入 OTel 观测体系时打开。
+  enabled: false
+  # OTLP/HTTP 后端基地址。
+  endpoint: "http://127.0.0.1:4318"
+  # 服务名：后端按它区分数据来源（快递单上的「寄件网点」）。
+  service_name: "eatc-gateway"
+  # 采样率 [0,1]：1.0 全量采集；0.1 表示每 10 条留 1 条。
+  #
+  # 说明：这是网关自己的采样决策，与调用方 traceparent 头里的
+  #   采样标志无关——业务侧的采样策略不该绑架网关的观测成本。
+  sample_ratio: 1.0
+  # 单批导出的最大 span 数。
+  batch_size: 100
+  # 刷新间隔（秒）：凑不满一批也按这个间隔发走。
+  flush_interval: 5
+  # 内存队列长度：满时丢弃 span 并记 Warn，绝不阻塞请求路径。
+  queue_size: 1024
+  # 单次导出超时（秒）。
+  timeout: 5
 
 # 入口凭证强制校验（P4-2）
 #

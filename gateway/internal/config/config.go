@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/magicCzc/EATC/gateway/internal/secretbox"
 	"gopkg.in/yaml.v3"
 )
 
@@ -77,6 +78,13 @@ type Config struct {
 	//	这是网关的「体重秤」——在请求体进入系统之前就拦住超重的，
 	//	而不是等它读完了才发现太大。
 	RequestLimits RequestLimitsConfig `yaml:"request_limits"`
+	// OTLP 是 OTLP/HTTP JSON 链路追踪导出配置。
+	//
+	// 说明：
+	//
+	//	trace_id 让「一个请求经过的每一站」有了统一的快递单号，
+	//	本配置决定把网关这一跳的 span 寄到哪个链路后端。
+	OTLP OTLPConfig `yaml:"otlp"`
 
 	// configDir 是配置文件所在目录（绝对路径），
 	// 用于把配置里的相对路径解析成与进程 cwd 无关的绝对路径。
@@ -595,6 +603,44 @@ type ResponseCacheConfig struct {
 	MaxBodyBytes int `yaml:"max_body_bytes"`
 }
 
+// OTLPConfig 是 OTLP/HTTP JSON 链路追踪导出配置。
+//
+// 说明：
+//
+//	链路追踪像快递单号：trace_id 是整条调用链的运单号，
+//	一个请求经过的每一站（业务应用 → 网关 → 上游模型）都挂着
+//	同一个单号，出问题时按单号一查，哪一站慢了、哪一站丢了件
+//	一目了然。
+//
+//	导出走 OTLP/HTTP JSON 协议（POST {endpoint}/v1/traces，
+//	Content-Type: application/json），是 OpenTelemetry 官方规范，
+//	端点一般指向 OpenTelemetry Collector 的 4318 端口。
+type OTLPConfig struct {
+	// Enabled 为总开关。关闭时网关不导出任何 span。
+	Enabled bool `yaml:"enabled"`
+	// Endpoint 是 OTLP/HTTP 后端基地址，如 "http://127.0.0.1:4318"。
+	Endpoint string `yaml:"endpoint"`
+	// ServiceName 是 resource 属性 service.name 的取值，
+	// 链路后端按它区分数据来源。
+	ServiceName string `yaml:"service_name"`
+	// SampleRatio 是采样率，取值 [0,1]。
+	//
+	// 说明：1.0 全量采集；0.1 表示每 10 条留 1 条。
+	// 这是网关自己的采样决策，与调用方 traceparent 里的
+	// 采样标志无关（那是调用方链路的决策）。
+	SampleRatio float64 `yaml:"sample_ratio"`
+	// BatchSize 是单次导出的最大 span 数，0 表示用默认值。
+	BatchSize int `yaml:"batch_size"`
+	// FlushInterval 是刷新间隔（秒），凑不满一批也按这个间隔发走。
+	// 0 表示用默认值。
+	FlushInterval int `yaml:"flush_interval"`
+	// QueueSize 是内存队列长度，满时丢弃 span 并记 Warn，
+	// 绝不阻塞请求路径。0 表示用默认值。
+	QueueSize int `yaml:"queue_size"`
+	// Timeout 是单次导出超时（秒），0 表示用默认值。
+	Timeout int `yaml:"timeout"`
+}
+
 // Default 返回内置默认配置。
 //
 // 默认值面向 Phase 0 本机验证场景：入口监听 8080，透传到本机 New API 的 3000 端口。
@@ -710,6 +756,16 @@ func Default() *Config {
 			RedisAddr: "127.0.0.1:6379",
 			RedisDB:   0,
 		},
+		OTLP: OTLPConfig{
+			Enabled:       false,
+			Endpoint:      "http://127.0.0.1:4318",
+			ServiceName:   "eatc-gateway",
+			SampleRatio:   1.0,
+			BatchSize:     100,
+			FlushInterval: 5,
+			QueueSize:     1024,
+			Timeout:       5,
+		},
 	}
 }
 
@@ -755,6 +811,36 @@ func Load(path string) (*Config, error) {
 
 	// 环境变量优先级高于 YAML，用于生产环境注入真实凭据。
 	applyEnvOverrides(cfg)
+
+	// 信封加密密钥环：主密钥从环境变量注入，绝不进配置文件。
+	//
+	// 说明：
+	//
+	//	EATC_MASTER_KEY 为空（未设置）时返回 nil 密钥环——
+	//	存量明文凭据照常工作；带密文前缀的凭据会在下方解密时
+	//	显式报错（fail-closed）。
+	keyring, err := secretbox.ParseKeyring(os.Getenv("EATC_MASTER_KEY"))
+	if err != nil {
+		return nil, fmt.Errorf("解析主密钥环 EATC_MASTER_KEY 失败: %w", err)
+	}
+
+	// 上游凭据解密：落盘值允许是 enc:v1: 信封密文（静态数据加密），
+	// 加载时还原成明文，转发链路无需感知加密层。
+	//
+	// WHY 在这里统一处理：YAML 内嵌值与 EATC_UPSTREAM_CREDENTIAL
+	// 环境变量注入两条路径都在此汇合，解密只写一处不会漏。
+	//
+	// FAIL-CLOSED：带密文前缀却解不开（缺钥匙 / 钥匙不对 / 被篡改）时
+	// 终止启动——宁可起不来，也不带错凭据转发，
+	// 错凭据会让每个请求都吃到上游的 401/403，比网关短暂不可用更糟。
+	for i := range cfg.Upstreams {
+		plain, decErr := keyring.Decrypt(cfg.Upstreams[i].Credential)
+		if decErr != nil {
+			return nil, fmt.Errorf("解密上游 %s 的凭据失败: %w",
+				cfg.Upstreams[i].Name, decErr)
+		}
+		cfg.Upstreams[i].Credential = plain
+	}
 
 	if err := cfg.Validate(); err != nil {
 		return nil, err
@@ -814,6 +900,24 @@ func (c *Config) Validate() error {
 		}
 		if c.Telemetry.ServiceToken == "" {
 			return fmt.Errorf("telemetry.enabled 为 true 时 service_token 不能为空")
+		}
+	}
+
+	// OTLP 链路追踪导出校验：启用就必须给出端点，
+	// 否则导出器会静默禁用，让人以为链路数据已经上报了。
+	//
+	// 采样率越界直接报配置错误而不是静默收敛：
+	// 用户配了 2.0（或负数）多半是笔误，静默收敛会掩盖笔误。
+	// 其余取值非法（batch_size 等）由导出器构造时收敛为默认值，
+	// 与 telemetry 段的宽容口径一致。
+	if c.OTLP.Enabled {
+		if c.OTLP.Endpoint == "" {
+			return fmt.Errorf("otlp.enabled 为 true 时 endpoint 不能为空")
+		}
+		if c.OTLP.SampleRatio < 0 || c.OTLP.SampleRatio > 1 {
+			return fmt.Errorf(
+				"otlp.sample_ratio 取值必须在 [0,1] 区间, got=%v",
+				c.OTLP.SampleRatio)
 		}
 	}
 

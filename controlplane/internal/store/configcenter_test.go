@@ -10,11 +10,15 @@ package store
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/magicCzc/EATC/controlplane/internal/secretbox"
 )
 
 // newConfigTestTenant 创建一个用于配置中心测试的企业。
@@ -523,5 +527,169 @@ func TestNormalizeConfigLimit(t *testing.T) {
 				t.Fatalf("期望 %d，实际 %d", c.want, got)
 			}
 		})
+	}
+}
+
+// newTestKeyring 构造测试用信封加密密钥环。
+//
+// 参数说明：
+//   - t: [*testing.T] 测试上下文
+//   - kid: [string] 密钥标识
+//
+// 返回说明：
+//   - [*secretbox.Keyring] 测试密钥环（32 字节密钥固定推导）
+func newTestKeyring(t *testing.T, kid string) *secretbox.Keyring {
+	t.Helper()
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i*3 + 1)
+	}
+	kr, err := secretbox.ParseKeyring(
+		kid + ":" + base64.StdEncoding.EncodeToString(key))
+	if err != nil {
+		t.Fatalf("构造测试密钥环失败: %v", err)
+	}
+	return kr
+}
+
+// TestConfigContentEnvelopeHelpers 验证配置内容的信封加密辅助函数（无 DB）。
+//
+// 覆盖的核心不变量：
+//   - 密钥环未挂载：原样落库（存量行为不变）；
+//   - 密钥环挂载后：落库值是 enc:v1: 密文、读回还原明文；
+//   - 存量明文行在挂钥后仍原样透传（向后兼容）；
+//   - 未挂钥却读到密文、密文被篡改：一律报错（fail-closed）。
+//
+// 使用示例：
+//
+//	go test -run TestConfigContentEnvelopeHelpers ./internal/store/
+func TestConfigContentEnvelopeHelpers(t *testing.T) {
+	kr := newTestKeyring(t, "helper-test")
+	plaintext := []byte(`{"api_key":"sk-eatc-secret"}`)
+
+	// 未启用加密（密钥环 nil）：原样落库。
+	stored, err := (&DB{}).encryptConfigContent(plaintext)
+	if err != nil {
+		t.Fatalf("未启用加密时不应报错: %v", err)
+	}
+	if string(stored) != string(plaintext) {
+		t.Fatalf("未启用加密应原样落库，实际: %s", stored)
+	}
+
+	// 启用加密：落库值是信封密文，不暴露明文。
+	stored, err = (&DB{keys: kr}).encryptConfigContent(plaintext)
+	if err != nil {
+		t.Fatalf("加密失败: %v", err)
+	}
+	if string(stored) == string(plaintext) {
+		t.Fatal("启用加密后落库值不应等于明文")
+	}
+	if !strings.HasPrefix(string(stored), "enc:v1:") {
+		t.Fatalf("落库值应以 enc:v1: 开头，实际: %s", stored)
+	}
+
+	// 读回：还原为明文。
+	plain, err := (&DB{keys: kr}).decryptConfigContent(stored)
+	if err != nil {
+		t.Fatalf("解密失败: %v", err)
+	}
+	if string(plain) != string(plaintext) {
+		t.Fatalf("解密结果应与明文一致，实际: %s", plain)
+	}
+
+	// 存量明文行兼容：挂了密钥环也原样透传。
+	plain, err = (&DB{keys: kr}).decryptConfigContent(plaintext)
+	if err != nil {
+		t.Fatalf("明文透传不应报错: %v", err)
+	}
+	if string(plain) != string(plaintext) {
+		t.Fatalf("存量明文应原样返回，实际: %s", plain)
+	}
+
+	// fail-closed：未配置密钥环却读到密文 → 报错。
+	if _, err := (&DB{}).decryptConfigContent(stored); err == nil {
+		t.Fatal("未配置密钥环却读到密文时应报错（fail-closed）")
+	}
+
+	// 防篡改：密文段首字符被改动后解密必须报错。
+	tampered := []byte(string(stored))
+	idx := strings.LastIndex(string(stored), ":")
+	if tampered[idx+1] == 'A' {
+		tampered[idx+1] = 'B'
+	} else {
+		tampered[idx+1] = 'A'
+	}
+	if _, err := (&DB{keys: kr}).decryptConfigContent(tampered); err == nil {
+		t.Fatal("密文被篡改后解密应报错")
+	}
+}
+
+// TestConfigRevisionEncryptedAtRest 验证配置内容信封加密落库与解密读取。
+//
+// 说明：
+//
+//	挂载密钥环后：
+//	  - 数据库里躺着的 content 是 enc:v1: 密文（静态数据加密）；
+//	  - store 返回给调用方的 content 是明文（TLS 负责传输层）；
+//	  - 幂等去重仍按明文哈希生效（重复提交返回同一版本）。
+//
+// 使用示例：
+//
+//	go test -run TestConfigRevisionEncryptedAtRest ./internal/store/
+//	（需设置 EATC_TEST_DATABASE_URL，缺失时跳过）
+func TestConfigRevisionEncryptedAtRest(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	tenantID := newConfigTestTenant(t, db, "encrypt")
+	db.WithSecretKeyring(newTestKeyring(t, "store-test"))
+
+	content := json.RawMessage(`{"api_key":"sk-eatc-secret"}`)
+	rev, err := db.CreateConfigRevision(ctx, tenantID, "quota.tenants",
+		content, nil)
+	if err != nil {
+		t.Fatalf("创建配置版本失败: %v", err)
+	}
+
+	// 返回给调用方的是明文。
+	if string(rev.Content) != string(content) {
+		t.Fatalf("store 返回的 content 应为明文，实际: %s", rev.Content)
+	}
+
+	// 数据库里躺着的必须是密文（直接查库，绕过解密路径）。
+	var raw []byte
+	if err := db.pool.QueryRow(ctx,
+		"SELECT content FROM config_revisions WHERE id = $1",
+		rev.ID).Scan(&raw); err != nil {
+		t.Fatalf("查询落库内容失败: %v", err)
+	}
+	if !strings.HasPrefix(string(raw), "enc:v1:") {
+		t.Fatalf("落库内容应为信封密文，实际: %s", raw)
+	}
+	if strings.Contains(string(raw), "sk-eatc-secret") {
+		t.Fatal("落库密文中不得出现明文凭据")
+	}
+
+	// 读取路径：解密后与明文一致。
+	got, err := db.GetConfigRevision(ctx, rev.ID)
+	if err != nil {
+		t.Fatalf("读取配置版本失败: %v", err)
+	}
+	if string(got.Content) != string(content) {
+		t.Fatalf("读取解密结果应与明文一致，实际: %s", got.Content)
+	}
+
+	// 幂等去重：同一明文重复提交返回同一版本（哈希按明文计算）。
+	dup, err := db.CreateConfigRevision(ctx, tenantID, "quota.tenants",
+		content, nil)
+	if err != nil {
+		t.Fatalf("重复创建配置版本失败: %v", err)
+	}
+	if dup.ID != rev.ID {
+		t.Fatalf("同一明文重复提交应命中幂等去重: got id=%d want id=%d",
+			dup.ID, rev.ID)
+	}
+	if dup.Version != rev.Version {
+		t.Fatalf("幂等命中不应产生新版本: got v%d want v%d",
+			dup.Version, rev.Version)
 	}
 }

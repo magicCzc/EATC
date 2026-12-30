@@ -20,6 +20,7 @@ import (
 	"github.com/magicCzc/EATC/gateway/internal/authn"
 	"github.com/magicCzc/EATC/gateway/internal/config"
 	"github.com/magicCzc/EATC/gateway/internal/obsv"
+	"github.com/magicCzc/EATC/gateway/internal/otlp"
 	"github.com/magicCzc/EATC/gateway/internal/proxy"
 	"github.com/magicCzc/EATC/gateway/internal/quota"
 	"github.com/magicCzc/EATC/gateway/internal/redisx"
@@ -284,6 +285,37 @@ func main() {
 		}
 	}()
 
+	// OTLP 链路追踪导出器装配。
+	//
+	// 说明：
+	//   - 协议是 OTLP/HTTP JSON（POST {endpoint}/v1/traces），
+	//     端点指向 OpenTelemetry Collector 的 4318 端口；
+	//   - 链路追踪像快递单号：一个请求经过的每一站都挂同一个
+	//     trace_id，网关这一跳的 span 由 handler 在退出时结算；
+	//   - 与用量上报同一条红线：导出失败只记日志，
+	//     绝不影响转发链路。
+	var spanExporter *otlp.Exporter
+	if cfg.OTLP.Enabled {
+		spanExporter = otlp.NewExporter(otlp.Config{
+			Endpoint:      cfg.OTLP.Endpoint,
+			ServiceName:   cfg.OTLP.ServiceName,
+			SampleRatio:   cfg.OTLP.SampleRatio,
+			BatchSize:     cfg.OTLP.BatchSize,
+			FlushInterval: time.Duration(cfg.OTLP.FlushInterval) * time.Second,
+			QueueSize:     cfg.OTLP.QueueSize,
+			Timeout:       time.Duration(cfg.OTLP.Timeout) * time.Second,
+		}, logger)
+		defer func() {
+			if err := spanExporter.Close(); err != nil {
+				logger.Error("关闭链路追踪导出器失败", "error", err)
+			}
+		}()
+		logger.Info("OTLP 链路追踪导出器已启用",
+			"endpoint", cfg.OTLP.Endpoint,
+			"service_name", cfg.OTLP.ServiceName,
+			"sample_ratio", cfg.OTLP.SampleRatio)
+	}
+
 	// 响应缓存装配（P2-2：精确键响应缓存）。
 	//
 	// 说明：
@@ -354,6 +386,8 @@ func main() {
 	handler.WithVerifier(credentialVerifier)
 	// 注入智能体熔断判定器：非 nil 时命中禁用名单的智能体调用会被拒绝。
 	handler.WithAgentGuard(agentGuard)
+	// 注入 OTLP 链路追踪导出器：非 nil 时每个请求退出时结算一条 span。
+	handler.WithSpanExporter(spanExporter)
 	// 注入共享熔断器：非 nil 时熔断状态跨副本共享（Redis 存储）。
 	if sharedBreakerClient != nil {
 		handler.WithSharedBreaker(sharedBreakerClient)

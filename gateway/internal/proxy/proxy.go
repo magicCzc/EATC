@@ -31,6 +31,7 @@ import (
 	"github.com/magicCzc/EATC/gateway/internal/config"
 	"github.com/magicCzc/EATC/gateway/internal/guardrails"
 	"github.com/magicCzc/EATC/gateway/internal/obsv"
+	"github.com/magicCzc/EATC/gateway/internal/otlp"
 	"github.com/magicCzc/EATC/gateway/internal/quota"
 	"github.com/magicCzc/EATC/gateway/internal/redisx"
 	"github.com/magicCzc/EATC/gateway/internal/respcache"
@@ -101,6 +102,15 @@ type Handler struct {
 	//	为 nil 时不识别智能体身份，行为与熔断引入前完全一致。
 	//	注入后，声明了 X-Eatc-Agent 且命中禁用名单的请求会被拒绝。
 	agentGuard *agentguard.Verifier
+	// spanExporter 是 OTLP 链路追踪导出器，为 nil 表示不导出 span。
+	//
+	// 说明：
+	//
+	//	为 nil 时 ServeHTTP 不构造 span 骨架、不注册结算 defer，
+	//	行为与链路追踪引入前完全一致（零开销）。
+	//	注入后，每个请求在退出时结算一条 span，
+	//	覆盖成功、拒绝与响应中断全部退出路径。
+	spanExporter *otlp.Exporter
 }
 
 // NewHandler 创建网关处理器。
@@ -228,6 +238,22 @@ func (h *Handler) WithVerifier(verifier *authn.Verifier) {
 //	未注入时行为与熔断引入前完全一致（不识别智能体身份）。
 func (h *Handler) WithAgentGuard(guard *agentguard.Verifier) {
 	h.agentGuard = guard
+}
+
+// WithSpanExporter 注入 OTLP 链路追踪导出器。
+//
+// 参数说明：
+//   - exp: [*otlp.Exporter] 导出器，nil 表示不导出链路 span
+//
+// 说明：
+//
+//	注入后，每个请求在退出时结算一条 span（W3C Trace Context
+//	的 trace_id/span_id 已在入口解析），投递由导出器异步完成，
+//	不影响转发链路。
+//	未注入时行为与链路追踪引入前完全一致——
+//	不构造 span、不注册结算 defer、不投递（零开销）。
+func (h *Handler) WithSpanExporter(exp *otlp.Exporter) {
+	h.spanExporter = exp
 }
 
 // WithSharedBreaker 启用跨副本共享熔断器。
@@ -455,6 +481,123 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	//	放在这里保证每一条遥测都带同一类别。
 	base.Class = deriveClass(r.URL.Path)
 
+	// 1.0.1 链路追踪 span 骨架（OTLP/HTTP JSON，traceCtx 已解析）。
+	//
+	// WHY 放在这里（traceCtx 解析之后、第一个提前返回之前）：
+	//   鉴权拒绝、路由未匹配、限流这些「提前返回」的失败路径，
+	//   恰恰是最需要链路证据的请求，span 必须覆盖全部退出路径；
+	//   而 base.Class 在这里已就绪，结算时直接可取。
+	//
+	// IMPORTANT: spanExporter 为 nil 时整块跳过——
+	//   不包裹响应写入器、不注册 defer、不构造、不投递，
+	//   行为与链路追踪引入前完全一致（零开销）。
+	//
+	// NOTE: spanRoute/spanModel/spanUpstream 必须在 defer 之前声明，
+	//   Go 闭包只能捕获「已声明」的变量（作用域从声明处开始），
+	//   而它们要在请求推进中才被逐段赋值。
+	var (
+		// spanRoute 是 http.route 属性取值，路由命中后更新为路由前缀。
+		spanRoute string
+		// spanModel 是 model 属性取值，元信息采集后更新为逻辑模型名。
+		spanModel string
+		// spanUpstream 是 upstream 属性取值，转发完成后更新为最终上游名。
+		spanUpstream string
+	)
+	if h.spanExporter != nil {
+		span := &otlp.Span{
+			TraceID:      traceCtx.TraceID,
+			SpanID:       traceCtx.SpanID,
+			ParentSpanID: traceCtx.ParentSpanID,
+			// span 名先用请求路径；路由命中后的模板见 http.route 属性。
+			Name: r.URL.Path,
+			Kind: otlp.SpanKindServer,
+			// Start 取请求进入时刻，与遥测/指标的计时基准同源。
+			Start: start,
+		}
+		// 用 statusRecorder 包裹响应写入器，所有退出路径统一拿到
+		// 最终状态码（拒绝路径在转发阶段之前就已写状态码）。
+		//
+		// NOTE: statusRecorder 已实现 http.Flusher 并逐层委托，
+		//   SSE 流式响应的实时性不受包裹影响。
+		sw := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		w = sw
+		defer func() {
+			rec := recover()
+			span.End = time.Now()
+
+			// 组装 attributes：取得到的维度尽力带上（尽力而为口径）。
+			route := spanRoute
+			if route == "" {
+				// 路由未命中（提前返回）：退回完整请求路径。
+				route = r.URL.Path
+			}
+			attrs := []otlp.Attribute{
+				otlp.StringAttribute("http.method", r.Method),
+				otlp.StringAttribute("http.route", route),
+			}
+			if base.Class != "" {
+				attrs = append(attrs, otlp.StringAttribute("class", base.Class))
+			}
+			if spanModel != "" {
+				attrs = append(attrs, otlp.StringAttribute("model", spanModel))
+			}
+			if spanUpstream != "" {
+				attrs = append(attrs, otlp.StringAttribute("upstream", spanUpstream))
+			}
+			attrs = append(attrs,
+				otlp.StringAttribute("status", strconv.Itoa(sw.status)))
+
+			// 响应中断归因：空闲超时与响应体截断都发生在响应头写出
+			// 之后，状态码可能是 200，必须独立判定
+			// （对齐遥测侧 emitCompleted 的判定口径）。
+			//
+			// NOTE: r 在下方会被 WithContext 重新赋值，闭包捕获的是
+			//   变量本身，这里读到的一定是带 scope 的最新请求。
+			abortReason := ""
+			if s, ok := r.Context().Value(ctxKeyScope).(*requestScope); ok {
+				switch {
+				case s.upstreamIdleTimedOut:
+					abortReason = "upstream_idle_timeout"
+				case s.upstreamBodyAborted:
+					abortReason = "upstream_body_aborted"
+				}
+			}
+			if rec != nil && abortReason == "" {
+				// 非中断类 panic：用 panic 值归因。
+				abortReason = fmt.Sprint(rec)
+			}
+			if abortReason != "" {
+				attrs = append(attrs, otlp.StringAttribute("error.type", abortReason))
+			}
+			span.Attributes = attrs
+
+			// span 状态映射（对齐 OTel 服务端 span 语义约定）：
+			//   panic / 响应中断 / 5xx → Error；
+			//   2xx/3xx → Ok；
+			//   4xx → Unset（调用方问题，不算网关这一跳失败）。
+			switch {
+			case rec != nil || abortReason != "" || sw.status >= 500:
+				span.StatusCode = otlp.StatusCodeError
+			case sw.status >= 200 && sw.status < 400:
+				span.StatusCode = otlp.StatusCodeOk
+			default:
+				span.StatusCode = otlp.StatusCodeUnset
+			}
+
+			// 投递（非阻塞，队列满由导出器内部丢弃并记 Warn）。
+			h.spanExporter.Record(*span)
+
+			if rec != nil {
+				// IMPORTANT: 原样 re-panic，绝不能吞掉——
+				//   ErrAbortHandler 的「中断客户端连接」语义是正确性要求：
+				//   吞掉它 net/http 会补写 chunked 结束块，
+				//   客户端会把截断的响应当成完整内容（静默截断比崩溃更糟）。
+				//   非中断类 panic 同样必须继续上抛，交由服务器恢复点处理。
+				panic(rec)
+			}
+		}()
+	}
+
 	// 2.0 解析智能体身份声明（P4-7）。
 	//
 	// 说明：
@@ -479,6 +622,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.emitRejected(base, http.StatusNotFound, "invalid_route")
 		return
 	}
+	// 命中路由：span 的 http.route 属性用路由前缀（模板），
+	// 比完整路径更聚合，也和「路由维度」的观测口径一致。
+	spanRoute = route.PathPrefix
 
 	// 请求作用域：用于采集模型名等元信息。
 	// IMPORTANT: 必须挂在 context 上，ReverseProxy 内部会克隆请求，
@@ -588,6 +734,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 元信息采集必须早于额度预占：
 	// 预占额度要按输入量与输出余量估算，这些信息只在请求体里。
 	captureRequestMeta(r)
+	// span 的 model 维度：与遥测同源（请求时的逻辑模型名）。
+	spanModel = scope.model
 
 	// 2.4 智能体熔断判定（P4-7）。
 	//
@@ -1125,6 +1273,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	status := outcome.status
 	finalUpstream := outcome.upstreamName
 	h.metrics.Observe(finalUpstream, r.URL.Path, status, latency)
+	// span 的 upstream 维度：与遥测同源（最终成功的上游名）。
+	spanUpstream = finalUpstream
 
 	// 8. 记录 Token 用量与首 token 延迟。
 	// IMPORTANT: 只用上游返回的真实 usage，绝不用估算值填充。
@@ -1249,9 +1399,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	//
 	// NOTE: 未透传的情形（5xx 被暂存）不需要中断：
 	//	暂存的错误响应可以正常交付或改派，走常规失败路径。
-	// NOTE: ServeHTTP 的转发路径上没有 defer，
-	//	panic 会直达 net/http 服务器的恢复点，
-	//	由其关闭连接且不打印堆栈（ErrAbortHandler 的约定）。
+	// NOTE: ServeHTTP 入口的 span 结算 defer 会先捕获本 panic、
+	//	结算一条 Error 状态的 span，再原样 re-panic，
+	//	最终仍直达 net/http 服务器的恢复点（中断语义不变）。
 	if outcome.aborted && outcome.deferred != nil && outcome.deferred.passedThrough() {
 		panic(http.ErrAbortHandler)
 	}

@@ -6,6 +6,13 @@
 //     支撑 PRD 8.2「失败配置不覆盖最后有效配置」的可追溯要求；
 //   - config_change_logs 存配置变更的操作者与前后版本差异。
 //
+// 静态数据加密：
+//
+//	config_revisions.content 支持信封加密落库（enc:v1: 形式）：
+//	挂载密钥环（WithSecretKeyring，主密钥来自环境变量 EATC_MASTER_KEY）
+//	后写入自动加密、读取路径统一解密；存量明文行自动兼容；
+//	内容哈希始终按明文计算，幂等去重语义不变（理由见 CreateConfigRevision）。
+//
 // 租户边界：
 //
 //	config_revisions 与 config_change_logs 带 tenant_id，
@@ -163,9 +170,62 @@ func normalizeConfigLimit(limit int) int {
 //
 //	同一份内容在任何机器上算出的哈希都一致，
 //	因此可以作为「幂等下发与去重」的判据。
+//
+//	IMPORTANT: 哈希始终按「明文」计算（调用方在加密前调用本函数），
+//	与落库的密文形态解耦——理由见 CreateConfigRevision 的注释。
 func hashConfigContent(content []byte) string {
 	sum := sha256.Sum256(content)
 	return hex.EncodeToString(sum[:])
+}
+
+// encryptConfigContent 把配置内容加密成落库形式（信封密文）。
+//
+// 参数说明：
+//   - content: [[]byte] 明文配置内容
+//
+// 返回说明：
+//   - [[]byte] 落库内容：未启用加密时原样返回明文，
+//     启用后为 enc:v1: 信封密文
+//   - [error] 加密失败时的错误
+//
+// 说明：
+//
+//	信封加密是「静态数据加密」：数据库里躺着的值是密文，
+//	进程内存与 TLS 传输仍走明文（传输层安全由 TLS 负责）。
+//	密钥环未挂载时保持明文落库，与加密能力引入前完全一致。
+func (d *DB) encryptConfigContent(content []byte) ([]byte, error) {
+	if d.keys == nil {
+		return content, nil
+	}
+	sealed, err := d.keys.Encrypt(string(content))
+	if err != nil {
+		return nil, fmt.Errorf("加密配置内容失败: %w", err)
+	}
+	return []byte(sealed), nil
+}
+
+// decryptConfigContent 把落库的配置内容还原成明文。
+//
+// 参数说明：
+//   - content: [[]byte] 落库内容，可能是信封密文或存量明文
+//
+// 返回说明：
+//   - [[]byte] 明文内容
+//   - [error] 解密失败时的错误
+//
+// 说明：
+//
+//	存量明文行（升级前落库、不带 enc:v1: 前缀）原样透传，
+//	升级不需要一次性迁移数据。
+//
+//	FAIL-CLOSED：密文解不开（钥匙缺失 / 被篡改）时返回错误，
+//	绝不把密文当明文交出去，也不静默降级。
+func (d *DB) decryptConfigContent(content []byte) ([]byte, error) {
+	plain, err := d.keys.Decrypt(string(content))
+	if err != nil {
+		return nil, fmt.Errorf("解密配置内容失败: %w", err)
+	}
+	return []byte(plain), nil
 }
 
 // ListConfigRevisions 列出配置版本快照。
@@ -211,6 +271,13 @@ LIMIT $3`
 			&rev.CreatedBy, &rev.CreatedAt, &rev.PublishedAt); err != nil {
 			return nil, fmt.Errorf("扫描配置版本记录失败: %w", err)
 		}
+		// 落库内容可能是信封密文，返回调用方前统一还原成明文。
+		plain, decErr := d.decryptConfigContent(rev.Content)
+		if decErr != nil {
+			return nil, fmt.Errorf("解密配置版本 %d 的内容失败: %w",
+				rev.ID, decErr)
+		}
+		rev.Content = plain
 		out = append(out, rev)
 	}
 	if err := rows.Err(); err != nil {
@@ -250,6 +317,12 @@ WHERE id = $1`
 	if err != nil {
 		return nil, fmt.Errorf("查询配置版本失败: %w", err)
 	}
+	// 落库内容可能是信封密文，返回调用方前还原成明文。
+	plain, err := d.decryptConfigContent(rev.Content)
+	if err != nil {
+		return nil, fmt.Errorf("解密配置版本 %d 的内容失败: %w", id, err)
+	}
+	rev.Content = plain
 	return rev, nil
 }
 
@@ -291,7 +364,20 @@ func (d *DB) CreateConfigRevision(
 	}
 
 	// 内容哈希是去重与幂等下发的判据。
+	//
+	// IMPORTANT: 哈希必须按「明文」计算而不是落库密文：
+	// 信封加密每条记录的 DEK 与 nonce 都是随机的，
+	// 同一明文两次加密得到的密文不同——若按密文哈希，
+	// 「重复提交同一份配置」会被误判为新版本，
+	// 幂等去重（lastHash == contentHash）永远失配；主密钥轮换同理。
+	// 哈希与加密形态解耦后，去重语义不随轮换改变。
 	contentHash := hashConfigContent(content)
+
+	// 信封加密落库：密钥环未挂载时原样写入明文（存量行为）。
+	sealedContent, err := d.encryptConfigContent(content)
+	if err != nil {
+		return nil, err
+	}
 
 	tx, err := d.pool.Begin(ctx)
 	if err != nil {
@@ -337,7 +423,7 @@ RETURNING id, tenant_id, config_key, version, content, content_hash, status,
           created_by, created_at, published_at`
 	rev := &ConfigRevision{}
 	err = tx.QueryRow(ctx, insert, tenantID, configKey, nextVersion,
-		[]byte(content), contentHash, ConfigRevisionStatusDraft,
+		sealedContent, contentHash, ConfigRevisionStatusDraft,
 		nullableInt64(createdBy)).Scan(
 		&rev.ID, &rev.TenantID, &rev.ConfigKey, &rev.Version, &rev.Content,
 		&rev.ContentHash, &rev.Status, &rev.CreatedBy, &rev.CreatedAt,
@@ -345,6 +431,14 @@ RETURNING id, tenant_id, config_key, version, content, content_hash, status,
 	if err != nil {
 		return nil, wrapWriteError(err, "创建配置版本失败")
 	}
+
+	// RETURNING 带回的是落库密文，返回调用方前还原成明文。
+	plain, decErr := d.decryptConfigContent(rev.Content)
+	if decErr != nil {
+		return nil, fmt.Errorf("解密新建配置版本 %d 的内容失败: %w",
+			rev.ID, decErr)
+	}
+	rev.Content = plain
 
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("提交配置版本事务失败: %w", err)
@@ -387,6 +481,12 @@ WHERE id = $1`
 	if err != nil {
 		return nil, fmt.Errorf("查询配置版本失败: %w", err)
 	}
+	// 落库内容可能是信封密文，返回调用方前还原成明文。
+	plain, err := d.decryptConfigContent(rev.Content)
+	if err != nil {
+		return nil, fmt.Errorf("解密配置版本 %d 的内容失败: %w", id, err)
+	}
+	rev.Content = plain
 	return rev, nil
 }
 
@@ -557,6 +657,14 @@ LIMIT 1`
 		rev.ID).Scan(&prevVersion, &prevContent)
 	if err == nil {
 		hasPrev = true
+		// 落库内容可能是密文，差异计算必须基于明文——
+		// 否则「同明文不同密文」（DEK/nonce 随机）会把所有键误判为 changed。
+		var plain []byte
+		plain, err = d.decryptConfigContent(prevContent)
+		if err != nil {
+			return nil, nil, fmt.Errorf("解密上一个已发布版本内容失败: %w", err)
+		}
+		prevContent = plain
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil, fmt.Errorf("查询上一个已发布版本失败: %w", err)
 	}

@@ -15,12 +15,16 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/magicCzc/EATC/controlplane/internal/secretbox"
 )
 
 // DB 是对 pgx 连接池的薄封装。
 type DB struct {
 	// pool 是底层连接池。
 	pool *pgxpool.Pool
+	// keys 是配置中心信封加密的密钥环；nil 表示未启用加密
+	// （配置内容按明文落库，与加密能力引入前行为一致）。
+	keys *secretbox.Keyring
 }
 
 // Open 建立数据库连接池并做一次连通性探测。
@@ -82,6 +86,25 @@ func Open(
 //   - [*pgxpool.Pool] 连接池实例
 func (d *DB) Pool() *pgxpool.Pool {
 	return d.pool
+}
+
+// WithSecretKeyring 挂载配置中心信封加密的密钥环。
+//
+// 参数说明：
+//   - keys: [*secretbox.Keyring] 密钥环；nil 表示不启用加密，
+//     配置内容按明文落库（存量行为）
+//
+// 返回说明：
+//   - [*DB] 自身，便于链式装配
+//
+// 说明：
+//
+//	主密钥不进配置文件也不进数据库，由运维通过环境变量
+//	EATC_MASTER_KEY 注入（与网关侧上游凭据解密共用同一把钥匙）。
+//	未挂载时写入明文、读取时透传明文，行为与加密能力引入前完全一致。
+func (d *DB) WithSecretKeyring(keys *secretbox.Keyring) *DB {
+	d.keys = keys
+	return d
 }
 
 // Ping 检查数据库连通性。

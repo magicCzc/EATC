@@ -33,6 +33,7 @@ import (
 	"github.com/magicCzc/EATC/controlplane/internal/auth"
 	"github.com/magicCzc/EATC/controlplane/internal/config"
 	"github.com/magicCzc/EATC/controlplane/internal/reconciler"
+	"github.com/magicCzc/EATC/controlplane/internal/secretbox"
 	"github.com/magicCzc/EATC/controlplane/internal/sso"
 	"github.com/magicCzc/EATC/controlplane/internal/store"
 	"github.com/magicCzc/EATC/controlplane/migrations"
@@ -164,6 +165,22 @@ func openDB(cfg *config.Config, log *slog.Logger) (*store.DB, error) {
 		return nil, err
 	}
 	log.Info("数据库连接就绪", "dsn", redactDSN(cfg.Database.DSN))
+
+	// 配置中心信封加密：主密钥从环境变量注入（与网关侧共用 EATC_MASTER_KEY）。
+	//
+	// 说明：
+	//
+	//	未设置 EATC_MASTER_KEY 时配置内容按明文落库（存量行为，
+	//	不影响启动）；设置了但格式非法时终止启动（fail-closed）——
+	//	宁可起不来，也不能带着一把解析不了的钥匙去写库。
+	keys, err := secretbox.ParseKeyring(os.Getenv("EATC_MASTER_KEY"))
+	if err != nil {
+		return nil, fmt.Errorf("解析配置中心主密钥 EATC_MASTER_KEY 失败: %w", err)
+	}
+	if keys != nil {
+		db.WithSecretKeyring(keys)
+		log.Info("配置中心信封加密已启用")
+	}
 	return db, nil
 }
 
