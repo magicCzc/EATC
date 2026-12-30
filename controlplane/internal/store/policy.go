@@ -49,6 +49,15 @@ type PolicyRule struct {
 	Effect string `json:"effect"`
 	// ModelSlug 作用模型，空表示全部。
 	ModelSlug string `json:"model_slug"`
+	// EndpointClass 作用端点类别，空表示全部类别。
+	//
+	// 说明：
+	//
+	//	取值语义与 ModelSlug 完全一致：空 = 通配。
+	//	与 request_events.endpoint_class 的区别：
+	//	后者是「本次请求属于哪类」（必有值），
+	//	本字段是「本规则作用在哪类」（可通配）。
+	EndpointClass string `json:"endpoint_class"`
 	// RPMLimit 是每分钟请求上限，0 表示不限。
 	RPMLimit int `json:"rpm_limit"`
 	// TPMLimit 是每分钟 Token 上限，0 表示不限。
@@ -328,7 +337,7 @@ func (d *DB) ListPolicyRules(
 ) ([]PolicyRule, error) {
 	const q = `
 SELECT id, policy_id, subject_type, subject_id, effect, model_slug,
-       rpm_limit, tpm_limit, max_tokens, shadow, description
+       endpoint_class, rpm_limit, tpm_limit, max_tokens, shadow, description
 FROM policy_rules
 WHERE policy_id = $1
 ORDER BY id`
@@ -342,8 +351,8 @@ ORDER BY id`
 	for rows.Next() {
 		var r PolicyRule
 		if err := rows.Scan(&r.ID, &r.PolicyID, &r.SubjectType, &r.SubjectID,
-			&r.Effect, &r.ModelSlug, &r.RPMLimit, &r.TPMLimit,
-			&r.MaxTokens, &r.Shadow, &r.Description); err != nil {
+			&r.Effect, &r.ModelSlug, &r.EndpointClass, &r.RPMLimit,
+			&r.TPMLimit, &r.MaxTokens, &r.Shadow, &r.Description); err != nil {
 			return nil, fmt.Errorf("扫描策略规则失败: %w", err)
 		}
 		out = append(out, r)
@@ -363,6 +372,7 @@ ORDER BY id`
 //   - subjectID: [int64] 主体 ID
 //   - effect: [string] allow/deny
 //   - modelSlug: [string] 模型标识，空表示全部
+//   - endpointClass: [string] 端点类别，空表示全部类别
 //   - rpmLimit: [int] RPM 上限
 //   - tpmLimit: [int] TPM 上限
 //   - maxTokens: [int] 单请求最大输出 Token
@@ -377,24 +387,25 @@ func (d *DB) CreatePolicyRule(
 	policyID int64,
 	subjectType string,
 	subjectID int64,
-	effect, modelSlug string,
+	effect, modelSlug, endpointClass string,
 	rpmLimit, tpmLimit, maxTokens int,
 	shadow bool,
 	description string,
 ) (*PolicyRule, error) {
 	const q = `
 INSERT INTO policy_rules (policy_id, subject_type, subject_id, effect,
-                           model_slug, rpm_limit, tpm_limit, max_tokens,
-                           shadow, description)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                           model_slug, endpoint_class, rpm_limit, tpm_limit,
+                           max_tokens, shadow, description)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 RETURNING id, policy_id, subject_type, subject_id, effect, model_slug,
-          rpm_limit, tpm_limit, max_tokens, shadow, description`
+          endpoint_class, rpm_limit, tpm_limit, max_tokens, shadow, description`
 	r := &PolicyRule{}
 	err := d.pool.QueryRow(ctx, q, policyID, subjectType, subjectID, effect,
-		modelSlug, rpmLimit, tpmLimit, maxTokens, shadow, description).Scan(
+		modelSlug, endpointClass, rpmLimit, tpmLimit, maxTokens, shadow,
+		description).Scan(
 		&r.ID, &r.PolicyID, &r.SubjectType, &r.SubjectID, &r.Effect,
-		&r.ModelSlug, &r.RPMLimit, &r.TPMLimit, &r.MaxTokens, &r.Shadow,
-		&r.Description)
+		&r.ModelSlug, &r.EndpointClass, &r.RPMLimit, &r.TPMLimit,
+		&r.MaxTokens, &r.Shadow, &r.Description)
 	if err != nil {
 		return nil, wrapWriteError(err, "创建策略规则失败")
 	}

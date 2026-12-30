@@ -236,13 +236,19 @@ func TestPolicyBudgetModelLifecycle(t *testing.T) {
 	}
 
 	// 规则添加（shadow=false = 强制模式）。
+	//
+	// 参数说明：
+	//   - endpointClass 传空串表示通配全部类别。
 	rule, err := db.CreatePolicyRule(ctx, policy.ID, "tenant", tenant.ID,
-		"allow", "gpt-test", 60, 12000, 4096, false, "规则描述")
+		"allow", "gpt-test", "", 60, 12000, 4096, false, "规则描述")
 	if err != nil {
 		t.Fatalf("创建策略规则失败: %v", err)
 	}
 	if rule.RPMLimit != 60 || rule.TPMLimit != 12000 {
 		t.Errorf("规则限流值保存错误: rpm=%d tpm=%d", rule.RPMLimit, rule.TPMLimit)
+	}
+	if rule.EndpointClass != "" {
+		t.Errorf("未指定类别时应保存空串，实际 %q", rule.EndpointClass)
 	}
 
 	// 规则列表应统计到策略上。

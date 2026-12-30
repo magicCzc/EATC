@@ -242,13 +242,24 @@ func parseCheckReply(res interface{}) (CheckResult, error) {
 //
 // 说明：
 //
-//	组织链上多个主体可能各自声明上限，生效值取最小非零：
-//	链上任一层级收紧，整条链就收紧——与 TPM/RPM 的取小语义一致。
+//		组织链上多个主体可能各自声明上限，生效值取最小非零：
+//		链上任一层级收紧，整条链就收紧——与 TPM/RPM 的取小语义一致。
 //
-//	IMPORTANT: 这个字段此前定义了却从不读取，
-//	控制面上配的「单请求最大输出 Token」完全不起作用。
-//	现在由调用方据此裁剪请求，避免输出预算失控。
-func (l *Limiter) MaxTokensLimit(consumer, model string) (int, bool) {
+//		IMPORTANT: 这个字段此前定义了却从不读取，
+//		控制面上配的「单请求最大输出 Token」完全不起作用。
+//		现在由调用方据此裁剪请求，避免输出预算失控。
+//
+//		参数说明：
+//	  - consumer: [string] 消费方标识
+//	  - model: [string] 本次请求的模型名
+//	  - class: [string] 本次请求的端点类别
+//
+//		类别匹配与 Check/Settle 保持一致：
+//		「图像端点的单请求输出上限」通常远高于「对话端点」，
+//		两者混在一起取小会让对话业务永远被图像的上限卡住。
+func (l *Limiter) MaxTokensLimit(
+	consumer, model, class string,
+) (int, bool) {
 	s := l.snap.Load()
 	if s == nil || s.rs == nil {
 		return 0, false
@@ -262,8 +273,11 @@ func (l *Limiter) MaxTokensLimit(consumer, model string) (int, bool) {
 	shadow := false
 	for i := range rule.Limits {
 		lim := &rule.Limits[i]
-		// deny 规则不携带输出上限；模型不匹配的规则不适用。
+		// deny 规则不携带输出上限；模型/类别不匹配的规则不适用。
 		if lim.Deny || (lim.ModelSlug != "" && lim.ModelSlug != model) {
+			continue
+		}
+		if lim.EndpointClass != "" && lim.EndpointClass != class {
 			continue
 		}
 		if lim.MaxTokens <= 0 {
@@ -303,7 +317,7 @@ func (l *Limiter) MaxTokensLimit(consumer, model string) (int, bool) {
 //	预估只影响准入的松紧，不进入统计口径。
 func (l *Limiter) Check(
 	ctx context.Context,
-	consumer, model, requestID string,
+	consumer, model, class, requestID string,
 	estTokens int64,
 ) CheckResult {
 	s := l.snap.Load()
@@ -328,20 +342,36 @@ func (l *Limiter) Check(
 	// 影子 deny（P6-3）：只报告不拒绝，继续走窗口检查。
 	for i := range rule.Limits {
 		lim := &rule.Limits[i]
-		if lim.Deny && (lim.ModelSlug == "" || lim.ModelSlug == model) {
-			if lim.Shadow {
-				return CheckResult{
-					Allowed:   true,
-					Reason:    "shadow_deny_policy",
-					DenyModel: lim.ModelSlug,
-					ShadowHit: true,
-				}
-			}
+		if !lim.Deny {
+			continue
+		}
+		if lim.ModelSlug != "" && lim.ModelSlug != model {
+			continue
+		}
+		// 类别匹配：空类别通配全部类别。
+		//
+		// WHY 需要类别匹配：
+		//   deny 的价值往往在于「禁止调用某类昂贵端点」，
+		//   比如「这个凭证不许调图像生成」。
+		//   若只按模型禁，跨厂商的图像模型（如多个 provider 的
+		//   绘图模型）就禁不住——
+		//   只能靠把每个模型名都列一遍，
+		//   新模型上线就漏。
+		if lim.EndpointClass != "" && lim.EndpointClass != class {
+			continue
+		}
+		if lim.Shadow {
 			return CheckResult{
-				Allowed:   false,
-				Reason:    "deny_policy",
+				Allowed:   true,
+				Reason:    "shadow_deny_policy",
 				DenyModel: lim.ModelSlug,
+				ShadowHit: true,
 			}
+		}
+		return CheckResult{
+			Allowed:   false,
+			Reason:    "deny_policy",
+			DenyModel: lim.ModelSlug,
 		}
 	}
 
@@ -351,12 +381,29 @@ func (l *Limiter) Check(
 	// 才能回答「若强制会拦多少」），但超限不拒绝，转为影子命中返回。
 	for i := range rule.Limits {
 		lim := &rule.Limits[i]
-		// deny 已在第一遍处理；模型不匹配的限制不适用。
+		// deny 已在第一遍处理；模型/类别不匹配的限制不适用。
 		if lim.Deny || (lim.ModelSlug != "" && lim.ModelSlug != model) {
 			continue
 		}
+		// 类别匹配：空类别通配全部类别。
+		if lim.EndpointClass != "" && lim.EndpointClass != class {
+			continue
+		}
 
-		dim := dimensionOf(lim.Subject, modelFor(lim.ModelSlug, model))
+		// IMPORTANT: 维度里的类别段用的是**规则自己的类别**，
+		//   不是本次请求的类别。
+		//
+		// WHY:
+		//   规则命中时二者必然相等（上面刚校验过 lim.EndpointClass == class），
+		//   所以取谁都一样。
+		//   但通配规则（lim.EndpointClass == ""）必须产出**空类别段**——
+		//   这样它的 key 与本能力上线前完全一致，
+		//   存量规则与存量 Redis key 继续有效。
+		//   若这里改成取请求类别，通配规则就会按 chat/image/... 分散成
+		//   多个桶，每个桶各自独立计数——
+		//   阈值实际上被放大成 N 倍，限流失效。
+		dim := dimensionOf(lim.Subject,
+			modelFor(lim.ModelSlug, model), lim.EndpointClass)
 
 		// TPM 检查：预估增量 = 输入估算 + 声明输出上限。
 		if lim.TPMLimit > 0 {
@@ -441,6 +488,7 @@ func (l *Limiter) onRedisError(err error) CheckResult {
 //   - ctx: [context.Context] 上下文
 //   - consumer: [string] 消费方标识
 //   - model: [string] 本次请求的模型名
+//   - class: [string] 本次请求的端点类别
 //   - requestID: [string] 唯一请求 ID（与 Check 一致，幂等键）
 //   - tokens: [int64] 真实 Token 用量（输入+输出，缓存已计价另议）；
 //     为 0 时仍会记 1 个请求数到 RPM 窗口
@@ -453,9 +501,15 @@ func (l *Limiter) onRedisError(err error) CheckResult {
 //	IMPORTANT: 只结算「放行且已响应」的请求。
 //	拒绝的请求不进窗口（它们没消耗任何上游能力）。
 //	requestID 幂等：重复结算同一请求不会重复累计。
+//
+//	IMPORTANT: 类别匹配与维度必须与 Check 完全一致。
+//	  - 匹配条件不一致 → 准入查的桶与结算写的桶不是同一个，
+//	    计数会漏记，限流形同虚设；
+//	  - 维度里的类别段必须用规则自己的类别（与 Check 同），
+//	    否则结算会写进另一个桶。
 func (l *Limiter) Settle(
 	ctx context.Context,
-	consumer, model, requestID string,
+	consumer, model, class, requestID string,
 	tokens int64,
 ) error {
 	s := l.snap.Load()
@@ -475,7 +529,12 @@ func (l *Limiter) Settle(
 		if lim.Deny {
 			continue
 		}
-		dim := dimensionOf(lim.Subject, modelFor(lim.ModelSlug, model))
+		// 类别匹配：与 Check 保持同一套条件。
+		if lim.EndpointClass != "" && lim.EndpointClass != class {
+			continue
+		}
+		dim := dimensionOf(lim.Subject,
+			modelFor(lim.ModelSlug, model), lim.EndpointClass)
 		if lim.TPMLimit > 0 {
 			if err := l.execSettle(ctx, ns, dim, "tpm", lim.TPMLimit, requestID, tokens); err != nil {
 				return err

@@ -434,6 +434,15 @@ func (h *manageHandler) handleCreatePolicyRule(
 		Effect string `json:"effect"`
 		// ModelSlug 作用模型，空表示全部。
 		ModelSlug string `json:"model_slug"`
+		// EndpointClass 作用端点类别，空表示全部类别。
+		//
+		// 说明：
+		//
+		//	取值必须是空串或 8 个合法类别之一，
+		//	拼错会被这里挡下——
+		//	否则限流规则会「配了但没生效」，
+		//	而且要等到流量进来才看得出异常。
+		EndpointClass string `json:"endpoint_class"`
 		// RPMLimit 是 RPM 上限。
 		RPMLimit int `json:"rpm_limit"`
 		// TPMLimit 是 TPM 上限。
@@ -463,6 +472,20 @@ func (h *manageHandler) handleCreatePolicyRule(
 			"effect 只能是 allow 或 deny", requestID)
 		return
 	}
+	// 归一化并校验端点类别。
+	//
+	// WHY 必须在这里挡：
+	//   类别拼错若放行，限流规则会「配了但没生效」——
+	//   规则躺在配置里看起来正常，直到流量进来才暴露，
+	//   排查成本极高。
+	//   空串合法（通配全部类别），非法值直接 422。
+	endpointClass, ok := store.NormalizePolicyEndpointClass(req.EndpointClass)
+	if !ok {
+		writeError(w, http.StatusUnprocessableEntity, CodeInvalidParam,
+			"endpoint_class 取值非法：只能为空串或 chat/embedding/rerank/"+
+				"batch/image/audio/moderation/other 之一", requestID)
+		return
+	}
 
 	policy, err := h.db.GetPolicy(r.Context(), policyID)
 	if err != nil {
@@ -477,8 +500,8 @@ func (h *manageHandler) handleCreatePolicyRule(
 
 	rule, err := h.db.CreatePolicyRule(r.Context(), policyID,
 		req.SubjectType, req.SubjectID, req.Effect, req.ModelSlug,
-		req.RPMLimit, req.TPMLimit, req.MaxTokens, req.Shadow,
-		req.Description)
+		endpointClass, req.RPMLimit, req.TPMLimit, req.MaxTokens,
+		req.Shadow, req.Description)
 	if err != nil {
 		writeStoreError(w, err, h.log, requestID, "创建策略规则失败")
 		return

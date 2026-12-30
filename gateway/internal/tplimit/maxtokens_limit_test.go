@@ -37,7 +37,7 @@ func TestMaxTokensLimitTakesSmallest(t *testing.T) {
 		},
 	})
 
-	limit, shadow := l.MaxTokensLimit("auth:testkey", "gpt-x")
+	limit, shadow := l.MaxTokensLimit("auth:testkey", "gpt-x", "chat")
 	if limit != 2000 {
 		t.Errorf("生效上限期望取最小值 2000，实际 %d", limit)
 	}
@@ -61,7 +61,7 @@ func TestMaxTokensLimitSkipsUnmatchedModel(t *testing.T) {
 		},
 	})
 
-	limit, _ := l.MaxTokensLimit("auth:testkey", "gpt-x")
+	limit, _ := l.MaxTokensLimit("auth:testkey", "gpt-x", "chat")
 	if limit != 4096 {
 		t.Errorf("生效上限期望 4096（跳过模型不匹配规则），实际 %d", limit)
 	}
@@ -81,7 +81,7 @@ func TestMaxTokensLimitZeroMeansUnlimited(t *testing.T) {
 		},
 	})
 
-	limit, _ := l.MaxTokensLimit("auth:testkey", "gpt-x")
+	limit, _ := l.MaxTokensLimit("auth:testkey", "gpt-x", "chat")
 	if limit != 0 {
 		t.Errorf("上限为 0 时应返回 0（不限），实际 %d", limit)
 	}
@@ -101,7 +101,7 @@ func TestMaxTokensLimitUnknownConsumer(t *testing.T) {
 		},
 	})
 
-	limit, _ := l.MaxTokensLimit("auth:unknown", "gpt-x")
+	limit, _ := l.MaxTokensLimit("auth:unknown", "gpt-x", "chat")
 	if limit != 0 {
 		t.Errorf("未知消费方应返回 0（不限），实际 %d", limit)
 	}
@@ -121,7 +121,7 @@ func TestMaxTokensLimitReportsShadow(t *testing.T) {
 		},
 	})
 
-	limit, shadow := l.MaxTokensLimit("auth:testkey", "gpt-x")
+	limit, shadow := l.MaxTokensLimit("auth:testkey", "gpt-x", "chat")
 	if limit != 2000 {
 		t.Errorf("生效上限期望 2000，实际 %d", limit)
 	}
@@ -144,7 +144,7 @@ func TestMaxTokensLimitSkipsDenyRule(t *testing.T) {
 		},
 	})
 
-	limit, _ := l.MaxTokensLimit("auth:testkey", "gpt-x")
+	limit, _ := l.MaxTokensLimit("auth:testkey", "gpt-x", "chat")
 	if limit != 0 {
 		t.Errorf("deny 规则不应贡献输出上限，实际 %d", limit)
 	}

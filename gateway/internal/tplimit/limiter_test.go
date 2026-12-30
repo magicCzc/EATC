@@ -83,28 +83,28 @@ func TestCheckAndSettleTPM(t *testing.T) {
 	ctx := context.Background()
 
 	// 第一次请求：预估 400，放行。
-	r := l.Check(ctx, "auth:testkey", "gpt-x", "req-1", 400)
+	r := l.Check(ctx, "auth:testkey", "gpt-x", "chat", "req-1", 400)
 	if !r.Allowed {
 		t.Fatalf("第一次请求应放行: %+v", r)
 	}
 	// 结算真实 usage 300：窗口内已有 300。
-	if err := l.Settle(ctx, "auth:testkey", "gpt-x", "req-1", 300); err != nil {
+	if err := l.Settle(ctx, "auth:testkey", "gpt-x", "chat", "req-1", 300); err != nil {
 		t.Fatalf("结算失败: %v", err)
 	}
 
 	// 第二次请求：预估 400，放行（300+400=700 < 1000）。
-	r = l.Check(ctx, "auth:testkey", "gpt-x", "req-2", 400)
+	r = l.Check(ctx, "auth:testkey", "gpt-x", "chat", "req-2", 400)
 	if !r.Allowed {
 		t.Fatalf("第二次请求应放行: %+v", r)
 	}
 	// 结算真实 usage 400：累计 700。
-	if err := l.Settle(ctx, "auth:testkey", "gpt-x", "req-2", 400); err != nil {
+	if err := l.Settle(ctx, "auth:testkey", "gpt-x", "chat", "req-2", 400); err != nil {
 		t.Fatalf("结算失败: %v", err)
 	}
 
 	// 第三次请求：预估 400，拒绝（700+400=1100 > 1000），
 	// IMPORTANT: 窗口里是真实结算量 700，不是预估累计 800。
-	r = l.Check(ctx, "auth:testkey", "gpt-x", "req-3", 400)
+	r = l.Check(ctx, "auth:testkey", "gpt-x", "chat", "req-3", 400)
 	if r.Allowed {
 		t.Fatal("第三次请求应被拒绝")
 	}
@@ -121,16 +121,16 @@ func TestSettleIdempotent(t *testing.T) {
 	l := newTestLimiter(t, 100, 0)
 	ctx := context.Background()
 
-	if !l.Check(ctx, "auth:testkey", "m", "req-1", 0).Allowed {
+	if !l.Check(ctx, "auth:testkey", "m", "chat", "req-1", 0).Allowed {
 		t.Fatal("应放行")
 	}
 	// 同一请求结算两次，各 80：窗口累计应仍是 80 而非 160。
-	_ = l.Settle(ctx, "auth:testkey", "m", "req-1", 80)
-	_ = l.Settle(ctx, "auth:testkey", "m", "req-1", 80)
+	_ = l.Settle(ctx, "auth:testkey", "m", "chat", "req-1", 80)
+	_ = l.Settle(ctx, "auth:testkey", "m", "chat", "req-1", 80)
 
 	// 再来 40 应超限（80+40=120 > 100）；若重复累计成 160 也超限，
 	// 但再来 10 应放行（80+10=90）才证明没重复累计。
-	if r := l.Check(ctx, "auth:testkey", "m", "req-2", 10); !r.Allowed {
+	if r := l.Check(ctx, "auth:testkey", "m", "chat", "req-2", 10); !r.Allowed {
 		t.Fatalf("幂等结算后 90 < 100 应放行: %+v", r)
 	}
 }
@@ -141,16 +141,16 @@ func TestRPMWindow(t *testing.T) {
 	ctx := context.Background()
 
 	for i := 1; i <= 2; i++ {
-		r := l.Check(ctx, "auth:testkey", "m", fmt.Sprintf("req-%d", i), 0)
+		r := l.Check(ctx, "auth:testkey", "m", "chat", fmt.Sprintf("req-%d", i), 0)
 		if !r.Allowed {
 			t.Fatalf("第 %d 次请求应放行: %+v", i, r)
 		}
-		if err := l.Settle(ctx, "auth:testkey", "m", fmt.Sprintf("req-%d", i), 0); err != nil {
+		if err := l.Settle(ctx, "auth:testkey", "m", "chat", fmt.Sprintf("req-%d", i), 0); err != nil {
 			t.Fatalf("结算失败: %v", err)
 		}
 	}
 	// 第 3 次应拒绝（RPM=2 已用满）。
-	r := l.Check(ctx, "auth:testkey", "m", "req-3", 0)
+	r := l.Check(ctx, "auth:testkey", "m", "chat", "req-3", 0)
 	if r.Allowed || r.Reason != "rpm_exceeded" {
 		t.Fatalf("第 3 次请求应因 rpm_exceeded 拒绝: %+v", r)
 	}
@@ -171,12 +171,12 @@ func TestDenyPolicy(t *testing.T) {
 		},
 	})
 
-	r := l.Check(context.Background(), "auth:testkey", "bad-model", "req-1", 0)
+	r := l.Check(context.Background(), "auth:testkey", "bad-model", "chat", "req-1", 0)
 	if r.Allowed || r.Reason != "deny_policy" || r.DenyModel != "bad-model" {
 		t.Fatalf("deny 模型应拒绝: %+v", r)
 	}
 	// 其它模型不受影响。
-	if r := l.Check(context.Background(), "auth:testkey", "good-model", "req-2", 0); !r.Allowed {
+	if r := l.Check(context.Background(), "auth:testkey", "good-model", "chat", "req-2", 0); !r.Allowed {
 		t.Fatalf("非 deny 模型应放行: %+v", r)
 	}
 }
@@ -206,15 +206,15 @@ func TestDenyPrecedesWindowLimit(t *testing.T) {
 	ctx := context.Background()
 
 	// 先用掉通配窗口唯一的名额（good-model 结算入窗）。
-	if r := l.Check(ctx, "auth:testkey", "good-model", "req-ok", 0); !r.Allowed {
+	if r := l.Check(ctx, "auth:testkey", "good-model", "chat", "req-ok", 0); !r.Allowed {
 		t.Fatalf("首次请求应放行: %+v", r)
 	}
-	if err := l.Settle(ctx, "auth:testkey", "good-model", "req-ok", 10); err != nil {
+	if err := l.Settle(ctx, "auth:testkey", "good-model", "chat", "req-ok", 10); err != nil {
 		t.Fatalf("结算失败: %v", err)
 	}
 
 	// bad-model 请求：窗口已满，但 deny 是终态，必须 403 而非 429。
-	r := l.Check(ctx, "auth:testkey", "bad-model", "req-deny", 0)
+	r := l.Check(ctx, "auth:testkey", "bad-model", "chat", "req-deny", 0)
 	if r.Allowed || r.Reason != "deny_policy" {
 		t.Fatalf("窗口满时 deny 仍应优先拒绝(deny_policy): %+v", r)
 	}
@@ -239,16 +239,16 @@ func TestWildcardAndExact(t *testing.T) {
 	ctx := context.Background()
 
 	// gpt-x 走精确规则（100）+ 租户通配（500），两道都查。
-	if !l.Check(ctx, "auth:testkey", "gpt-x", "r1", 50).Allowed {
+	if !l.Check(ctx, "auth:testkey", "gpt-x", "chat", "r1", 50).Allowed {
 		t.Fatal("应放行")
 	}
-	_ = l.Settle(ctx, "auth:testkey", "gpt-x", "r1", 60)
+	_ = l.Settle(ctx, "auth:testkey", "gpt-x", "chat", "r1", 60)
 	// 精确维度已 60/100；再预估 50 应被精确维度拒绝（60+50=110>100）。
-	if r := l.Check(ctx, "auth:testkey", "gpt-x", "r2", 50); r.Allowed {
+	if r := l.Check(ctx, "auth:testkey", "gpt-x", "chat", "r2", 50); r.Allowed {
 		t.Fatal("精确维度应拒绝")
 	}
 	// 其它模型只走租户通配维度（0/500），放行。
-	if !l.Check(ctx, "auth:testkey", "other-model", "r3", 100).Allowed {
+	if !l.Check(ctx, "auth:testkey", "other-model", "chat", "r3", 100).Allowed {
 		t.Fatal("通配维度应放行")
 	}
 }
@@ -258,7 +258,7 @@ func TestNoRulePassAll(t *testing.T) {
 	l := newTestLimiter(t, 100, 1)
 	// unknown consumer 不在规则里。
 	for i := 0; i < 5; i++ {
-		if r := l.Check(context.Background(), "auth:unknown", "m", "r", 0); !r.Allowed {
+		if r := l.Check(context.Background(), "auth:unknown", "m", "chat", "r", 0); !r.Allowed {
 			t.Fatalf("无规则 consumer 应放行: %+v", r)
 		}
 	}

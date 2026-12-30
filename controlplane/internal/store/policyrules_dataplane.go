@@ -35,6 +35,15 @@ type DataplanePolicyLimit struct {
 	Subject string `json:"subject"`
 	// ModelSlug 是作用模型，空表示全部模型。
 	ModelSlug string `json:"model_slug"`
+	// EndpointClass 是作用端点类别，空表示全部类别。
+	//
+	// 说明：
+	//
+	//	与 ModelSlug 同为「空 = 通配」语义。
+	//	网关据此把该规则只作用于指定类别的端点，
+	//	并用独立桶计数——
+	//	图片生成的额度不会被对话业务吃掉。
+	EndpointClass string `json:"endpoint_class"`
 	// RPMLimit 是每分钟请求次数上限，0 表示不限。
 	RPMLimit int `json:"rpm_limit"`
 	// TPMLimit 是每分钟 Token 消耗上限，0 表示不限。
@@ -94,7 +103,8 @@ type DataplanePolicyRuleset struct {
 func (d *DB) listPublishedPolicyRules(ctx context.Context) ([]PolicyRule, error) {
 	const q = `
 SELECT r.id, r.policy_id, r.subject_type, r.subject_id, r.effect, r.model_slug,
-       r.rpm_limit, r.tpm_limit, r.max_tokens, r.shadow, r.description
+       r.endpoint_class, r.rpm_limit, r.tpm_limit, r.max_tokens, r.shadow,
+       r.description
 FROM policy_rules r
 JOIN policies p ON p.id = r.policy_id
 WHERE p.status = 'published'
@@ -109,8 +119,8 @@ ORDER BY r.id`
 	for rows.Next() {
 		var r PolicyRule
 		if err := rows.Scan(&r.ID, &r.PolicyID, &r.SubjectType, &r.SubjectID,
-			&r.Effect, &r.ModelSlug, &r.RPMLimit, &r.TPMLimit,
-			&r.MaxTokens, &r.Shadow, &r.Description); err != nil {
+			&r.Effect, &r.ModelSlug, &r.EndpointClass, &r.RPMLimit,
+			&r.TPMLimit, &r.MaxTokens, &r.Shadow, &r.Description); err != nil {
 			return nil, fmt.Errorf("扫描策略规则失败: %w", err)
 		}
 		out = append(out, r)
@@ -156,27 +166,47 @@ type policyLimitIndex map[string][]DataplanePolicyLimit
 //
 // 说明：
 //
-//	合并规则（同主体内按 model_slug 分组）：
+//	合并规则（同主体内按 model_slug + endpoint_class 分组）：
 //	  1. 组内任一 deny → 整组 Deny=true（deny 是终态，限额无意义）；
 //	  2. 全 allow → 各维度取最小非零值；三个维度全 0 的组是
 //	     「无实际约束的空声明」，跳过不下发。
+//
+//	为什么分组键要带 endpoint_class：
+//	  同主体同模型但类别不同的规则，是两条彼此独立的约束——
+//	  「对话 60 RPM」与「图像 10 RPM」必须分开计数、分开取小。
+//	  若只按主体+模型分组，两条规则会被合并成一条，
+//	  取小后变成「对话和图像共用 10 RPM」，
+//	  图像的额度反过来把对话业务卡死——
+//	  这与「按类别限流」的初衷完全相反。
 func buildPolicyLimitIndex(rules []PolicyRule) policyLimitIndex {
-	// 第一步：subjectKey → model_slug → 规则组（保组序便于输出稳定）。
+	// 第一步：subjectKey → (model_slug, endpoint_class) → 规则组
+	//（保组序便于输出稳定）。
 	type modelGroup struct {
 		model string
+		class string
 		rules []PolicyRule
 	}
 	bySubject := make(map[string][]modelGroup, 16)
-	pos := make(map[string]int, 16) // subjectKey+model → 在 bySubject 组内的下标
+	// 分组键：主体 + 模型 + 类别，三段用竖线隔开。
+	//
+	// WHY 用竖线而不是冒号：
+	//   竖线是本文件既有的内存分组键约定，
+	//   而模型名本身可能含冒号（如 "vendor:model"），
+	//   用竖线可避免歧义。
+	pos := make(map[string]int, 16) // 分组键 → 在 bySubject 组内的下标
 	for _, r := range rules {
 		key := r.SubjectType + ":" + strconv.FormatInt(r.SubjectID, 10)
-		gk := key + "|" + r.ModelSlug
+		gk := key + "|" + r.ModelSlug + "|" + r.EndpointClass
 		if idx, ok := pos[gk]; ok {
 			bySubject[key][idx].rules = append(bySubject[key][idx].rules, r)
 			continue
 		}
 		pos[gk] = len(bySubject[key])
-		bySubject[key] = append(bySubject[key], modelGroup{model: r.ModelSlug, rules: []PolicyRule{r}})
+		bySubject[key] = append(bySubject[key], modelGroup{
+			model: r.ModelSlug,
+			class: r.EndpointClass,
+			rules: []PolicyRule{r},
+		})
 	}
 
 	// 第二步：逐组合并为生效限制。
@@ -203,10 +233,11 @@ func buildPolicyLimitIndex(rules []PolicyRule) policyLimitIndex {
 			if isDeny {
 				// deny 是终态：直接下发，不做限额合并。
 				limits = append(limits, DataplanePolicyLimit{
-					Subject:   key,
-					ModelSlug: g.model,
-					Deny:      true,
-					Shadow:    isShadow,
+					Subject:       key,
+					ModelSlug:     g.model,
+					EndpointClass: g.class,
+					Deny:          true,
+					Shadow:        isShadow,
 				})
 				continue
 			}
@@ -228,12 +259,13 @@ func buildPolicyLimitIndex(rules []PolicyRule) policyLimitIndex {
 				continue
 			}
 			limits = append(limits, DataplanePolicyLimit{
-				Subject:   key,
-				ModelSlug: g.model,
-				RPMLimit:  rpm,
-				TPMLimit:  tpm,
-				MaxTokens: mt,
-				Shadow:    isShadow,
+				Subject:       key,
+				ModelSlug:     g.model,
+				EndpointClass: g.class,
+				RPMLimit:      rpm,
+				TPMLimit:      tpm,
+				MaxTokens:     mt,
+				Shadow:        isShadow,
 			})
 		}
 		if len(limits) > 0 {

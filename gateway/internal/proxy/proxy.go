@@ -629,7 +629,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	//   控制面配的「单请求最大输出 Token」完全不起作用，
 	//   调用方想输出多少就输出多少，输出预算上限形同虚设。
 	if h.tpmlimit != nil && ids.Consumer != "" {
-		if limit, shadow := h.tpmlimit.MaxTokensLimit(ids.Consumer, scope.model); limit > 0 {
+		if limit, shadow := h.tpmlimit.MaxTokensLimit(
+			ids.Consumer, scope.model, base.Class); limit > 0 {
 			switch {
 			case shadow:
 				// 影子模式：只记录不裁剪，与 TPM/RPM 的影子语义一致。
@@ -725,7 +726,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	//   - estTokens 仅用于准入判断，窗口统计以 settle 的真实 usage 为准。
 	if h.tpmlimit != nil && ids.Consumer != "" {
 		est := h.estimateReserveCost(r)
-		if res := h.tpmlimit.Check(r.Context(), ids.Consumer, scope.model, ids.AttemptID, est); !res.Allowed {
+		if res := h.tpmlimit.Check(r.Context(), ids.Consumer, scope.model,
+			base.Class, ids.AttemptID, est); !res.Allowed {
 			h.metrics.IncRateLimited("policy")
 			switch res.Reason {
 			case "deny_policy":
@@ -1169,7 +1171,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			settleTokens = int64(usage.InputTokens + usage.OutputTokens)
 		}
 		if err := h.tpmlimit.Settle(r.Context(), ids.Consumer, scope.model,
-			ids.AttemptID, settleTokens); err != nil {
+			base.Class, ids.AttemptID, settleTokens); err != nil {
 			h.log.Warn("TPM 窗口结算失败", "request_id", requestID, "error", err)
 		}
 	}
