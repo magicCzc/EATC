@@ -265,6 +265,12 @@ func (h *Handler) buildProxy(up config.UpstreamConfig) *httputil.ReverseProxy {
 		return &httputil.ReverseProxy{Director: func(r *http.Request) {}}
 	}
 
+	// 解析上游响应体的空闲超时。
+	//
+	// 说明：
+	//	0 → 用内置默认值；负数 → 显式关闭保护。
+	idleTimeout := resolveResponseIdleTimeout(up.ResponseIdleTimeout)
+
 	rp := &httputil.ReverseProxy{
 		Director: func(r *http.Request) {
 			r.URL.Scheme = target.Scheme
@@ -298,12 +304,7 @@ func (h *Handler) buildProxy(up config.UpstreamConfig) *httputil.ReverseProxy {
 			// 而 metadata 会随请求体一路传到 LiteLLM，是跨组件关联最稳定的载体。
 			injectRequestIDMetadata(r)
 		},
-		Transport: &http.Transport{
-			// SSE 需要长连接，超时不能设短。
-			ResponseHeaderTimeout: up.Timeout,
-			MaxIdleConnsPerHost:   64,
-			IdleConnTimeout:       90 * time.Second,
-		},
+		Transport: buildUpstreamTransport(up),
 		// FlushInterval 为 -1 时不使用任何缓冲，实时转发流式响应。
 		FlushInterval: -1,
 		// ModifyResponse 过滤内部实现细节的头与错误体，避免泄漏给业务方。
@@ -328,6 +329,38 @@ func (h *Handler) buildProxy(up config.UpstreamConfig) *httputil.ReverseProxy {
 			}
 			// 第三步：剔除内部头与上游透传的实现细节头。
 			filterInternalHeaders(resp.Header)
+			// 第四步：给响应体套上空闲超时。
+			//
+			// WHY 放在这里：
+			//	响应头已到、正要开始复制响应体，
+			//	是套读取超时的唯一正确时机。
+			//
+			// WHY 用空闲超时而非总时长：
+			//	SSE 流式响应可能持续很久，
+			//	总时长会误杀；空闲超时只在上游「本该吐数据却没吐」时触发。
+			wrapIdleTimeoutBody(resp, idleTimeout, func() {
+				// 标记到请求作用域：空闲超时发生时响应头已发出，
+				// 状态码是 200，按状态码判定会把截断的响应记成成功。
+				// 有了这个标记才能把它计入熔断与遥测。
+				//
+				// NOTE: resp.Request 理论上非 nil（ReverseProxy 填充），
+				// 但仍做 nil 检查——回调里 panic 会让整个请求崩掉，
+				// 代价远大于收益。
+				if resp.Request != nil {
+					if s, ok := resp.Request.Context().
+						Value(ctxKeyScope).(*requestScope); ok {
+						s.upstreamIdleTimedOut = true
+					}
+					h.log.Warn("上游响应体空闲超时",
+						"upstream", up.Name,
+						"path", resp.Request.URL.Path,
+						"idle_timeout", idleTimeout.String())
+					return
+				}
+				h.log.Warn("上游响应体空闲超时",
+					"upstream", up.Name,
+					"idle_timeout", idleTimeout.String())
+			})
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
@@ -1185,7 +1218,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	//
 	// 说明：cacheKey 为空表示请求不可缓存（流式/非确定性/非推理端点）；
 	// 内部还有 2xx + 真实 usage + 响应体完整三重校验。
-	h.maybeStoreToCache(r, status, outcome.uw, cacheKey)
+	//
+	// IMPORTANT: 空闲超时与响应体中断的响应绝不入缓存。
+	//	此时响应体已被截断，回填进去的是**残缺内容**——
+	//	后续命中缓存的请求会拿到坏 JSON，
+	//	而且因为缓存命中会跳过上游，错误会持续放大。
+	if !scope.upstreamIdleTimedOut && !scope.upstreamBodyAborted {
+		h.maybeStoreToCache(r, status, outcome.uw, cacheKey)
+	}
 
 	// 10. 上报用量事件到控制面。
 	//
@@ -1195,6 +1235,26 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// NOTE: deployment 用最终成功的上游名，
 	// 让成本能归因到具体部署而不是首次尝试的那个。
 	h.emitCompleted(base, outcome.uw, scope, status, latency, finalUpstream)
+
+	// 11. 恢复「连接中断」语义（响应体传输中断的收尾）。
+	//
+	// WHY 在所有记账完成之后重新 panic：
+	//	ErrAbortHandler 的原生语义是中断客户端连接——
+	//	对已透传的流式响应（SSE），客户端读到 unexpected EOF，
+	//	明确知道「响应不完整」；若不中断，net/http 会补写
+	//	chunked 结束块，客户端把截断内容当成完整内容，
+	//	静默截断比崩溃严重得多。
+	//	此时熔断、额度、指标、遥测已全部记账完毕，
+	//	中断连接零损失——这正是捕获 panic 换来的秩序。
+	//
+	// NOTE: 未透传的情形（5xx 被暂存）不需要中断：
+	//	暂存的错误响应可以正常交付或改派，走常规失败路径。
+	// NOTE: ServeHTTP 的转发路径上没有 defer，
+	//	panic 会直达 net/http 服务器的恢复点，
+	//	由其关闭连接且不打印堆栈（ErrAbortHandler 的约定）。
+	if outcome.aborted && outcome.deferred != nil && outcome.deferred.passedThrough() {
+		panic(http.ErrAbortHandler)
+	}
 } // newBaseEvent 构造用量事件的基线信息。
 // 参数说明：
 //   - ids: [RequestIDs] 请求标识集合
@@ -1360,6 +1420,32 @@ func (h *Handler) emitCompleted(
 	}
 
 	switch {
+	case scope.upstreamIdleTimedOut:
+		// 上游响应体空闲超时：响应已被截断，是一次失败。
+		//
+		// WHY 必须优先于状态码判定：
+		//	空闲超时发生在响应头写出之后，状态码是 200。
+		//	若按状态码判定会记成「成功」——
+		//	业务方拿到的是不完整内容，遥测却说是成功，
+		//	监控看板一片绿，实际业务在持续受损。
+		//
+		// NOTE: HTTPStatus 仍保留 200，
+		//	因为这确实是客户端实际收到的状态码。
+		//	失败信息由 Status 与 ErrorCode 承载。
+		base.Status = telemetry.StatusFailed
+		base.ErrorCode = "upstream_idle_timeout"
+	case scope.upstreamBodyAborted:
+		// 响应体在传输中途断掉：响应已被截断，是一次失败。
+		//
+		// WHY 需要独立于状态码的判定：
+		//	中断发生在响应头写出之后，状态码可能是 200。
+		//
+		// NOTE: 与 upstream_idle_timeout 的区别：
+		//	空闲超时是网关主动掐断的（上游装死），
+		//	这里涵盖其余中断原因（上游连接重置等）。
+		//	空闲超时分支在前：它更具体，优先归因。
+		base.Status = telemetry.StatusFailed
+		base.ErrorCode = "upstream_body_aborted"
 	case status >= 200 && status < 300:
 		base.Status = telemetry.StatusSuccess
 	case status == http.StatusTooManyRequests || status == http.StatusForbidden:

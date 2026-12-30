@@ -595,6 +595,43 @@ type requestScope struct {
 	deployment string
 	// provider 是本次请求实际命中的供应商标识，空表示未解析到。
 	provider string
+	// upstreamIdleTimedOut 标记本次请求是否发生了上游响应体空闲超时。
+	//
+	// 说明：
+	//
+	//	WHY 需要这个标记：
+	//	空闲超时发生在响应头已写出之后，
+	//	此时 HTTP 状态码是 200（响应头早就发给客户端了），
+	//	按状态码判定就会把「被截断的响应」记成成功——
+	//	熔断不计数、遥测不报错、监控看不出异常。
+	//
+	//	有了这个标记就能：
+	//	  - 把本次尝试计为失败（进入熔断统计）；
+	//	  - 在遥测里如实上报失败；
+	//	  - 打日志便于排查。
+	//
+	//	IMPORTANT: 必须挂在请求作用域上（指针），
+	//	挂在 Handler 上会出现并发竞态。
+	upstreamIdleTimedOut bool
+	// upstreamBodyAborted 标记本次请求的响应体是否在传输中途断掉。
+	//
+	// 说明：
+	//
+	//	WHY 需要这个标记：
+	//	httputil.ReverseProxy 在复制响应体失败时会
+	//	panic(http.ErrAbortHandler)，该 panic 已在 attemptForward
+	//	捕获并转成正常记账路径（见 attempt.go）。
+	//	中断发生在响应头写出之后，状态码可能是 200——
+	//	按状态码判定会把「被截断的响应」记成成功，
+	//	遥测必须靠这个标记如实上报失败。
+	//
+	//	与 upstreamIdleTimedOut 的区别：
+	//	  - 空闲超时：上游装死，由我们的读取器主动掐断；
+	//	  - bodyAborted：涵盖其余中断原因（上游连接重置等）。
+	//
+	//	IMPORTANT: 必须挂在请求作用域上（指针），
+	//	挂在 Handler 上会出现并发竞态。
+	upstreamBodyAborted bool
 	// stripPrefix 是本次请求转发前需要剥离的路径前缀，空表示不剥离。
 	//
 	// 说明：来自路由规则的 strip_prefix 配置。

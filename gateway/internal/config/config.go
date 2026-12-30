@@ -127,6 +127,51 @@ type UpstreamConfig struct {
 	Target string `yaml:"target"`
 	// Timeout 是转发到该上游的请求超时。SSE 请求需足够大或设为 0 不超时。
 	Timeout time.Duration `yaml:"timeout"`
+	// ResponseIdleTimeout 是响应体两次数据到达之间的最大空闲时长。
+	//
+	// 说明：
+	//
+	//	Timeout 只覆盖到「响应头到达」为止（ResponseHeaderTimeout）。
+	//	响应头到达后，上游可能长时间不吐数据——
+	//	此时连接仍被占用，且网关侧毫无察觉。
+	//	本项专门管这段「已开始响应但卡住」的窗口。
+	//
+	//	WHY 用「空闲间隔」而不是「总时长」：
+	//	SSE 流式响应可能持续几分钟甚至更久，
+	//	总时长超时会误杀正常的流式请求。
+	//	空闲超时只在上游「本该吐数据却没吐」时才触发，
+	//	流式请求只要持续有数据就不会被误杀。
+	//
+	//	生活化比喻：总时长是「整顿饭限时」，
+	//	空闲超时是「厨师超过 N 分钟没上菜就撤单」——
+	//	后者不会因为菜上得慢而赶走客人，但能发现厨房罢工。
+	//
+	//	0 表示不限制（沿用旧行为）。
+	ResponseIdleTimeout time.Duration `yaml:"response_idle_timeout"`
+	// DialTimeout 是与上游建立连接（TCP + TLS）的超时。
+	//
+	// 说明：
+	//
+	//	IMPORTANT: 这是补齐的关键缺口。
+	//	Go 的 http.Transport 默认 DialContext 为 nil，
+	//	走系统默认行为——建连可能挂死几十秒，
+	//	期间连接槽一直被占着。
+	//	上游若在网络层黑洞（丢包不回 RST），
+	//	没有这个超时连接会一直挂着。
+	//
+	//	0 表示使用内置默认值（10 秒）。
+	DialTimeout time.Duration `yaml:"dial_timeout"`
+	// TLSHandshakeTimeout 是 TLS 握手超时。
+	//
+	// 说明：
+	//
+	//	与 DialTimeout 分开是因为它们的失败模式不同：
+	//	DialTimeout 覆盖 TCP 建连（含 DNS 解析），
+	//	TLSHandshakeTimeout 覆盖建连之后的握手协商。
+	//	合并成一个会让其中一个阶段失去独立调节能力。
+	//
+	//	0 表示使用内置默认值（10 秒）。
+	TLSHandshakeTimeout time.Duration `yaml:"tls_handshake_timeout"`
 	// Credential 是转发到该上游时使用的凭证。
 	//
 	// 说明：
@@ -730,6 +775,21 @@ func (c *Config) Validate() error {
 	for _, up := range c.Upstreams {
 		if up.Name == "" || up.Target == "" {
 			return fmt.Errorf("upstreams 中 name 与 target 均不能为空")
+		}
+		// 超时配置的合法性校验。
+		//
+		// 说明：
+		//   - dial_timeout / tls_handshake_timeout：
+		//     0 表示用默认值，正数为自定义值，
+		//     负数非法（建连阶段没有「不超时」的合理场景——
+		//     真要放开也该由 dial_timeout=0 的默认值兜着）；
+		//   - response_idle_timeout：
+		//     负数表示显式关闭保护，是合法用法。
+		if up.DialTimeout < 0 {
+			return fmt.Errorf("上游 %s 的 dial_timeout 不能为负数", up.Name)
+		}
+		if up.TLSHandshakeTimeout < 0 {
+			return fmt.Errorf("上游 %s 的 tls_handshake_timeout 不能为负数", up.Name)
 		}
 		upstreamNames[up.Name] = true
 	}

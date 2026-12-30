@@ -24,6 +24,7 @@ package proxy
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -60,6 +61,15 @@ type attemptOutcome struct {
 	//	5xx 响应会先被它暂存起来，
 	//	由调用方决定「丢弃改派」还是「交付客户端」。
 	deferred *deferredWriter
+	// aborted 表示本次尝试的响应体在传输中途断掉
+	//（ReverseProxy 抛出的 ErrAbortHandler 已被本函数捕获）。
+	//
+	// 说明：
+	//
+	//	调用方（ServeHTTP 的转发段）据此在全部记账完成后
+	//	重新 panic，恢复「中断客户端连接」的原生语义——
+	//	顺序不能反：先记账后中断，否则记账又被 panic 跳过。
+	aborted bool
 }
 
 // attemptForward 对单个候选上游执行一次转发尝试。
@@ -185,10 +195,120 @@ func (h *Handler) attemptForward(
 	h.metrics.IncInFlight(cand.Name)
 	defer h.metrics.DecInFlight(cand.Name)
 
-	rp.ServeHTTP(uw, r)
+	// 捕获 ReverseProxy 在响应体复制失败时抛出的 ErrAbortHandler。
+	//
+	// 背景：ReverseProxy 的执行顺序是
+	//「写响应头 → 复制响应体」，复制失败时 panic(http.ErrAbortHandler)：
+	//   - 在真实 HTTP 服务器下 panic 必然触发
+	//     （shouldPanicOnCopyError 依据 ServerContextKey 判定）；
+	//   - 在 httptest.NewRecorder 路径下 panic 被抑制，
+	//     代码假装正常返回。
+	//
+	// WHY 必须捕获而不是放任：
+	//	panic 直接冒泡会跳过本函数之后的所有记账——
+	//	熔断器看不到失败、额度不结算、遥测不上报，
+	//	而客户端实际上拿到了被截断的响应，监控一片绿。
+	//
+	// WHY 不能吞掉 panic 了事：
+	//	ErrAbortHandler 的语义是「中断客户端连接」——
+	//	对已透传的流式响应（SSE），中断连接让客户端读到
+	//	unexpected EOF，明确知道「响应不完整」；
+	//	若吞掉 panic 让 handler 正常返回，net/http 会补写
+	//	chunked 结束块，客户端误以为响应完整——静默截断更糟。
+	//
+	// 折中方案：这里只捕获并打标记，
+	//	「重新 panic 恢复中断语义」放在 ServeHTTP 的记账全部完成之后
+	//	（见 attemptOutcome.aborted 的注释）。
+	bodyAborted := func() (aborted bool) {
+		defer func() {
+			rec := recover()
+			if rec == nil {
+				return
+			}
+			if err, ok := rec.(error); ok && errors.Is(err, http.ErrAbortHandler) {
+				aborted = true
+				return
+			}
+			// 非预期 panic：继续上抛，交由外层恢复机制处理。
+			panic(rec)
+		}()
+		rp.ServeHTTP(uw, r)
+		return false
+	}()
+
+	if bodyAborted {
+		// 标记到请求作用域：遥测与缓存回填要靠它识别「响应被截断」。
+		scope.upstreamBodyAborted = true
+	}
 
 	status := recorder.status
 	usage := extractUsage(uw.tail)
+
+	// upstreamFailed 表示本次上游调用本身是否失败。
+	//
+	// 说明：
+	//
+	//	与下面的 failed（是否可降级）是两个不同维度：
+	//	  - upstreamFailed：上游健不健康（决定要不要计入熔断计数）；
+	//	  - failed：要不要再试一个上游（决定降级链是否继续）。
+	//
+	//	4xx 属于「调用方的问题」，
+	//	上游是健康的，不该计入它的失败计数。
+	upstreamFailed := isFailureStatus(status)
+
+	// 判定本次尝试是否失败（可降级）。
+	//
+	// 规则：
+	//   - 5xx / 502 / 503 等上游侧错误 → 可降级；
+	//   - 4xx 是调用方问题 → 不可降级（换上游同样会失败）；
+	//   - 响应已透传给客户端 → 不可降级（客户端手上已有内容）。
+	failed := isFailureStatus(status)
+	if status >= 400 && status < 500 {
+		failed = false
+	}
+	if deferral.passedThrough() && status >= 400 {
+		// 已经往客户端写过内容，不能再发第二个上游的响应。
+		failed = false
+	}
+
+	// 上游响应体空闲超时 → 本次上游调用算失败。
+	//
+	// WHY 必须单独判定：
+	//	空闲超时发生在响应头写出之后，
+	//	此时状态码是 200，按状态码判定会记成成功。
+	//	但对网关而言这是一次**失败**——
+	//	响应体被截断了，业务方拿到的是不完整的内容。
+	//	不计入失败的话：
+	//	  - 熔断器永远不触发（上游一直「成功」）；
+	//	  - 遥测里看不到任何异常；
+	//	  - 监控看板一片绿，实际业务在持续受损。
+	//
+	// IMPORTANT: 只影响 upstreamFailed，不影响 failed。
+	//
+	//	failed 的语义是「能否降级到下一个候选」，
+	//	而空闲超时发生时响应头已经写给客户端了
+	//	（deferredWriter 对 2xx 立即透传），
+	//	此时再发第二个上游的响应会造成响应混杂。
+	//	因此这里保持 failed 原值——
+	//	降级链会因「内容已透传」而自然终止，
+	//	这正是我们想要的行为。
+	if scope.upstreamIdleTimedOut {
+		upstreamFailed = true
+	}
+
+	// 响应体传输中断 → 本次上游调用算失败。
+	//
+	// WHY 必须单独判定：
+	//	中断发生在响应头写出之后，状态码可能是 200，
+	//	按状态码判定会记成成功——
+	//	但响应体被截断，业务方拿到的是不完整内容，
+	//	这是一次真实的上游侧失败，必须计入熔断统计。
+	//
+	// NOTE: 空闲超时最终也会走到这里（中断的一种），
+	//	两个标记并存，谁触发都记失败。
+	if bodyAborted {
+		upstreamFailed = true
+	}
 
 	// 熔断记账：本次尝试的结果计入该上游的熔断状态。
 	//
@@ -208,23 +328,14 @@ func (h *Handler) attemptForward(
 	//
 	// NOTE: 熔断跳过与并发满跳过的两个分支是提前 return，
 	//   走不到这里——它们压根没访问上游，不能计入失败计数。
-	if brk.record(context.Background(), isFailureStatus(status)) {
-		h.metrics.IncCircuitOpen(cand.Name)
-	}
-
-	// 判定本次尝试是否失败（可降级）。
 	//
-	// 规则：
-	//   - 5xx / 502 / 503 等上游侧错误 → 可降级；
-	//   - 4xx 是调用方问题 → 不可降级（换上游同样会失败）；
-	//   - 响应已透传给客户端 → 不可降级（客户端手上已有内容）。
-	failed := isFailureStatus(status)
-	if status >= 400 && status < 500 {
-		failed = false
-	}
-	if deferral.passedThrough() && status >= 400 {
-		// 已经往客户端写过内容，不能再发第二个上游的响应。
-		failed = false
+	// IMPORTANT: 记账用 upstreamFailed 而不是 failed。
+	//	两者的差别在于 4xx：
+	//	  - 4xx 是调用方的问题（参数错、越权），
+	//	    上游本身是健康的，不该计入它的失败计数；
+	//	  - 但空闲超时是上游的问题，必须计入。
+	if brk.record(context.Background(), upstreamFailed) {
+		h.metrics.IncCircuitOpen(cand.Name)
 	}
 
 	// 记录部署归因信息，供遥测使用。
@@ -252,5 +363,6 @@ func (h *Handler) attemptForward(
 		breaker:      brk,
 		uw:           uw,
 		deferred:     deferral,
+		aborted:      bodyAborted,
 	}
 }

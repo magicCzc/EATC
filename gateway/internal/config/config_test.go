@@ -130,3 +130,53 @@ func TestDefaultRequestLimitIsSane(t *testing.T) {
 			cfg.RequestLimits.MaxBodyBytes, MinReplayBodyBytes)
 	}
 }
+
+// TestUpstreamTimeoutValidation 验证上游超时配置的校验规则。
+//
+// 说明：
+//
+//	三个超时项的取值语义各不相同，校验必须跟上：
+//	  - dial_timeout / tls_handshake_timeout：
+//	    0 表示用默认值，正数为自定义值，负数非法；
+//	  - response_idle_timeout：
+//	    负数是「显式关闭保护」的合法用法，不该被拦。
+//
+//	为什么要拦负数：
+//	建连阶段没有「完全不超时」的合理场景——
+//	真要放开，兜底默认值就已经在起作用了，
+//	写一个负数进去大概率是配置写错了。
+//
+//	使用示例：
+//
+//	go test -run TestUpstreamTimeoutValidation ./internal/config/
+func TestUpstreamTimeoutValidation(t *testing.T) {
+	// 负数 dial_timeout 应报错。
+	cfg := newValidConfig(t)
+	cfg.Upstreams[0].DialTimeout = -1
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("dial_timeout 为负数时应报错")
+	}
+
+	// 负数 tls_handshake_timeout 应报错。
+	cfg = newValidConfig(t)
+	cfg.Upstreams[0].TLSHandshakeTimeout = -1
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("tls_handshake_timeout 为负数时应报错")
+	}
+
+	// 负数 response_idle_timeout 是合法用法（显式关闭保护）。
+	cfg = newValidConfig(t)
+	cfg.Upstreams[0].ResponseIdleTimeout = -1
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("response_idle_timeout 为负数应合法，实际报错：%v", err)
+	}
+
+	// 正常取值应通过。
+	cfg = newValidConfig(t)
+	cfg.Upstreams[0].DialTimeout = 10
+	cfg.Upstreams[0].TLSHandshakeTimeout = 5
+	cfg.Upstreams[0].ResponseIdleTimeout = 60
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("正常超时取值应通过校验，实际报错：%v", err)
+	}
+}
