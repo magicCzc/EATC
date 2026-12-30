@@ -335,10 +335,9 @@ export default function ConfigCenterPage() {
 
   return (
     <>
-      <div className="page-title">配置中心</div>
+      <h1 className="page-title">配置发布</h1>
       <div className="page-desc">
-        管配置的「版本—发布—留痕」三件事。版本内容写入后不可修改，
-        改配置一律出新版本，历史配置因此永远可还原。
+        改配置出新版本，发布后自动下发到网关。
       </div>
 
       {error && <div className="alert error">{error}</div>}
@@ -464,7 +463,10 @@ export default function ConfigCenterPage() {
               <span className="card-title-sub">按配置项分组，组内版本号倒序</span>
             </div>
             {grouped.length === 0 ? (
-              <div className="empty">暂无配置版本</div>
+              <div className="empty">
+                还没有任何配置版本。用上方「新建配置版本」写一条配置试试，
+                之后每次改动都会在这里留一个可回溯的版本。
+              </div>
             ) : (
               grouped.map(([key, list]) => (
                 <div key={key} style={{ marginBottom: 16 }}>
@@ -533,7 +535,10 @@ export default function ConfigCenterPage() {
               </span>
             </div>
             {deployments.length === 0 ? (
-              <div className="empty">暂无发布记录</div>
+              <div className="empty">
+                还没有发布记录。在「配置版本」里点某个版本的「发布」，
+                网关就会收到这次下发。
+              </div>
             ) : (
               <div className="table-wrap">
                 <table>
@@ -602,7 +607,9 @@ export default function ConfigCenterPage() {
           <div className="card">
             <div className="card-title">变更日志（{changes.length}）</div>
             {changes.length === 0 ? (
-              <div className="empty">暂无变更日志</div>
+              <div className="empty">
+                还没有变更记录。等有人改过配置版本后，这里会列出每次改了什么、谁改的。
+              </div>
             ) : (
               <div className="table-wrap">
                 <table>

@@ -182,7 +182,7 @@ export default function MainLayout() {
         <aside className="sidebar">
           <div className="brand">
             <div className="brand-title">EATC</div>
-            <div className="brand-sub">企业级 AI 流量中心</div>
+            <div className="brand-sub">AI 网关控制台</div>
           </div>
 
           <nav className="nav">
@@ -237,7 +237,10 @@ export default function MainLayout() {
               )}
             </div>
 
-            {/* 命令面板入口：伪装成搜索框的按钮，标注 ⌘K。 */}
+            {/* 命令面板入口：伪装成搜索框的按钮，标注 ⌘K。
+                WHY 说「快速跳转到」而不是「搜索页面」：
+                现在它能搜模型和企业，说「搜索页面」会低估它的能力，
+                用户就只会拿它找菜单，找不到就不用了。 */}
             <button
               className="topbar-search"
               onClick={() => setPaletteOpen(true)}
@@ -254,7 +257,7 @@ export default function MainLayout() {
                   fill="currentColor"
                 />
               </svg>
-              快速跳转到…
+              搜页面、模型、企业…
               <kbd>⌘K</kbd>
             </button>
 

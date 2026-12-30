@@ -182,9 +182,9 @@ export default function AnalyticsPage() {
     <div>
       <div className="page-head">
         <div>
-          <h1 className="page-title">分析洞察</h1>
+          <h1 className="page-title">效率分析</h1>
           <p className="page-desc">
-            缓存收益、错误根因与模型健康度，全部来自网关侧真实埋点数据。
+            缓存省了多少、错在哪、哪个模型最慢。
           </p>
         </div>
       </div>
@@ -215,7 +215,7 @@ export default function AnalyticsPage() {
         )}
         <div className="spacer" />
         <span className="page-desc">
-          {preset.desc}
+          当前范围：{preset.desc}
           {scopeLabel && ` · ${scopeLabel}`}
           {selectedModel && ` · ${selectedModel}`}
         </span>
@@ -224,7 +224,10 @@ export default function AnalyticsPage() {
       {loading && !data ? (
         <div className="empty">加载中…</div>
       ) : !summary || summary.total_requests === 0 ? (
-        <div className="empty">该时间范围内暂无调用数据</div>
+        <div className="empty">
+          这段时间里还没有调用记录。换长一点的时间范围试试，
+          或者等业务方用密钥发过请求后再回来看。
+        </div>
       ) : (
         <>
           {/* 核心指标卡：六张卡的排列顺序按「量 → 率 → 时延 → 钱」 */}
@@ -286,7 +289,9 @@ export default function AnalyticsPage() {
             <div className="card">
               <div className="card-title">Token 构成</div>
               {tokenSlices.every((s) => s.value <= 0) ? (
-                <div className="empty">该时间范围内没有 Token 用量</div>
+                <div className="empty">
+                  这段时间的调用没有消耗 Token——通常是被网关直接拒绝了，没真正发到上游。
+                </div>
               ) : (
                 <DonutChart
                   slices={tokenSlices}
@@ -301,7 +306,9 @@ export default function AnalyticsPage() {
             <div className="card">
               <div className="card-title">错误码分布</div>
               {errorBars.length === 0 ? (
-                <div className="empty">该时间范围内没有失败请求</div>
+                <div className="empty">
+                  这段时间没有失败请求——好消息，说明调用都跑通了。
+                </div>
               ) : (
                 <HorizontalBarChart items={errorBars} color="#fb7185" unit=" 次" />
               )}
@@ -346,7 +353,7 @@ export default function AnalyticsPage() {
           {/* 模型健康度 */}
           <div className="card">
             <div className="card-title">
-              模型健康度
+              各模型跑得怎么样
               <span className="card-title-sub">
                 点击行可下钻到该模型
               </span>
@@ -362,7 +369,7 @@ export default function AnalyticsPage() {
                     <th>平均延迟</th>
                     <th>P95 延迟</th>
                     <th>成本</th>
-                    <th>健康度</th>
+                    <th>健康分</th>
                   </tr>
                 </thead>
                 <tbody>

@@ -22,6 +22,7 @@ import LoginPage from './pages/LoginPage'
 import PolicyBudgetPage from './pages/PolicyBudgetPage'
 import ReconciliationPage from './pages/ReconciliationPage'
 import SupplyPage from './pages/SupplyPage'
+import TenantsPage from './pages/TenantsPage'
 import UsageCostPage from './pages/UsageCostPage'
 import WorkspacePage from './pages/WorkspacePage'
 import { useAuth } from './auth/AuthContext'
@@ -69,11 +70,32 @@ export function usePlatformView(): PlatformViewState {
  *
  * 参数说明：
  *   - children: [ReactNode] 受保护的子路由
+ *
+ * 说明：
+ *   - 未登录访问受保护路由会跳转到 /login。
+ *   - sessionError 表示「有令牌但后端暂时不可达」——
+ *     这时不能跳登录（用户会以为被踢了），
+ *     应展示重试入口，等后端恢复后继续。
  */
 function RequireAuth({ children }: { children: React.ReactNode }) {
-  const { user, loading } = useAuth()
+  const { user, loading, sessionError, reloadSession } = useAuth()
   if (loading) {
     return <div className="empty">加载中…</div>
+  }
+  if (sessionError && !user) {
+    return (
+      <div className="empty-panel">
+        <div className="empty-panel-title">暂时连不上控制面</div>
+        <div className="empty-panel-desc">
+          {sessionError}
+          <br />
+          你的登录状态仍然保留，服务恢复后点重试即可继续使用。
+        </div>
+        <button type="button" className="btn primary" onClick={reloadSession}>
+          重试 →
+        </button>
+      </div>
+    )
   }
   if (!user) {
     return <Navigate to="/login" replace />
@@ -220,6 +242,18 @@ export default function App() {
           element={
             <RequirePermission perm="audit:read">
               <AuditPage />
+            </RequirePermission>
+          }
+        />
+        {/* 企业列表：平台管理员专属。
+            WHY 需要它：平台侧有几百家企业，此前 UI 上没有任何入口能列出来，
+            概览页只有「接入的企业 434 家」一个数字，点不进去。
+            权限沿用 org:tenant:read，与创建企业接口同一权限位。 */}
+        <Route
+          path="/tenants"
+          element={
+            <RequirePermission perm="org:tenant:read" platformOnly>
+              <TenantsPage />
             </RequirePermission>
           }
         />

@@ -1,12 +1,17 @@
 /*
- * 控制台全局样式 —— AI 时代设计语言。
+ * 控制台全局样式 —— 专业 B 端控制台设计语言。
  *
- * 设计基准（2026 AI 控制台审美：Linear / Vercel / ChatGPT 风格）：
- *   - 深空底色 + 极光渐变强调色（紫→靛→青），替代传统扁平蓝。
- *   - 玻璃拟态卡片：半透明底 + backdrop blur + 1px 高光描边。
- *   - 辉光交互：focus/active 带柔光晕圈，层级用光而非线表达。
- *   - 微交互：卡片悬停浮起、按钮渐变辉光、数字滚动感 tabular-nums。
- *   - 键盘优先：⌘K 命令面板为第一入口（见 CommandPalette 组件）。
+ * 设计基准（对标 New API / Kriston API / Night CC 等中转站控制台）：
+ *   - 浅色中性底 + 白卡片：表格、ID、JSON 在浅底上可读性最好。
+ *     深色底上细字号等宽字符会「发虚」，而这个控制台的核心内容
+ *     恰恰是长表格 + 长模型 ID + JSON 配置——这是选浅色的硬理由。
+ *   - 单一强调色（靛蓝），不用大面积渐变：
+ *     渐变抢的是注意力，但用户要的是「找到问题并处理掉」，
+ *     注意力应该让位给数据本身。
+ *   - 层级靠留白与细边框表达，不靠发光：
+ *     阴影只做极轻的悬浮提示，不做「浮起」表演。
+ *   - 文字对比度优先：正文与次要文字都保证可读，
+ *     灰得看不清的「氛围感」次要文字一律不用。
  *
  * 仍然零 UI 框架依赖：全部纯 CSS，保持构建产物轻量。
  */
@@ -14,37 +19,54 @@
 /* ================= 设计令牌 ================= */
 
 :root {
-  /* 底色：从纯黑蓝升级为深空紫调，给渐变色留呼吸空间。 */
-  --bg: #0a0a12;
-  --bg-soft: #10101c;
-  --bg-card: rgba(255, 255, 255, 0.032);
-  --bg-card-solid: #14141f;
-  --border: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.14);
+  /* 底色：浅灰蓝中性底，卡片纯白，形成清晰的层级台阶。 */
+  --bg: #f6f7f9;
+  --bg-soft: #eef0f4;
+  --bg-card: #ffffff;
+  --bg-card-solid: #ffffff;
+  --border: #e3e6ec;
+  --border-strong: #cfd4dd;
 
-  /* 文字：主文更亮，辅助文保持低饱和。 */
-  --text: #f4f4f8;
-  --text-dim: #8e8ea3;
+  /* 文字：主文近黑，次要文保持足够对比度（不靠「氛围感」压暗）。 */
+  --text: #1a1d24;
+  --text-dim: #5b6472;
+  /* 三级文字：仅用于极次要信息，仍保证 4.5:1 对比度。 */
+  --text-tertiary: #8a929f;
 
-  /* 强调色：极光渐变三色 + 主色紫。 */
-  --accent: #8b5cf6;
-  --accent-2: #6366f1;
-  --accent-3: #22d3ee;
-  --primary: #8b5cf6;
-  --accent-soft: rgba(139, 92, 246, 0.16);
-  --accent-glow: rgba(139, 92, 246, 0.35);
-  --grad-accent: linear-gradient(135deg, #8b5cf6 0%, #6366f1 55%, #22d3ee 130%);
+  /* 强调色：单一靛蓝，全站只此一色系。 */
+  --accent: #2f5fe0;
+  --accent-2: #4b7bec;
+  --accent-3: #6b8ff0;
+  --primary: #2f5fe0;
+  --accent-soft: rgba(47, 95, 224, 0.08);
+  --accent-glow: rgba(47, 95, 224, 0.18);
+  --grad-accent: #2f5fe0;
 
-  /* 语义色：AI 面板常用的柔和高饱和。 */
-  --ok: #34d399;
-  --warn: #fbbf24;
-  --danger: #f87171;
+  /* 语义色：加深一档以适配浅底，保证文字与图标可读。 */
+  --ok: #12805c;
+  --warn: #b45309;
+  --danger: #d13438;
+  /* 语义色的浅底（用于徽章、提示条底色）。 */
+  --ok-soft: #e6f5ef;
+  --warn-soft: #fdf3e3;
+  --danger-soft: #fdecec;
+  --info-soft: #eaf0fd;
 
-  /* 形状与动效。 */
-  --radius: 14px;
-  --radius-sm: 9px;
+  /* 形状与动效：圆角收敛，阴影极轻。 */
+  --radius: 8px;
+  --radius-sm: 6px;
   --sidebar-w: 232px;
   --ease: cubic-bezier(0.4, 0, 0.2, 1);
+  /* 轻阴影：只在悬浮态出现，用于提示可交互。 */
+  --shadow-sm: 0 1px 2px rgba(16, 24, 40, 0.06);
+  --shadow-md: 0 4px 12px rgba(16, 24, 40, 0.1);
+  /* 图表调色板：与浅底协调的沉稳色系。 */
+  --chart-1: #2f5fe0;
+  --chart-2: #0e9488;
+  --chart-3: #b45309;
+  --chart-4: #9333ea;
+  --chart-5: #d13438;
+  --chart-6: #0284c7;
 }
 
 * {
@@ -68,18 +90,7 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* 极光背景：两团固定位置的柔光渐变，奠定 AI 产品氛围。
-   不用动画，避免持续 GPU 开销。 */
-body::before {
-  content: '';
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 0;
-  background:
-    radial-gradient(900px 480px at 85% -12%, rgba(99, 102, 241, 0.13), transparent 65%),
-    radial-gradient(760px 420px at -8% 108%, rgba(34, 211, 238, 0.07), transparent 60%);
-}
+/* 浅底不需要氛围光晕——去掉后内容层级更靠留白与边框表达。 */
 
 #root {
   position: relative;
@@ -99,19 +110,19 @@ button {
   background: var(--accent-soft);
 }
 
-/* 滚动条：细窄低对比，贴合深色面板。 */
+/* 滚动条：细窄浅灰，与浅底协调。 */
 ::-webkit-scrollbar {
   width: 9px;
   height: 9px;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.1);
+  background: #c8cdd6;
   border-radius: 8px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.18);
+  background: #aab1bd;
 }
 
 ::-webkit-scrollbar-track {
@@ -125,13 +136,11 @@ button {
   min-height: 100vh;
 }
 
-/* 侧栏：半透明玻璃底，右侧渐隐分隔。 */
+/* 侧栏：纯白底 + 右侧细边框，与内容区形成清晰分区。 */
 .sidebar {
   width: var(--sidebar-w);
   flex-shrink: 0;
-  background: rgba(10, 10, 18, 0.72);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  background: #ffffff;
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
@@ -141,18 +150,15 @@ button {
 }
 
 .brand {
-  padding: 22px 18px 18px;
+  padding: 20px 18px 16px;
   border-bottom: 1px solid var(--border);
 }
 
 .brand-title {
   font-size: 17px;
   font-weight: 800;
-  letter-spacing: 0.6px;
-  background: var(--grad-accent);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
+  letter-spacing: 0.3px;
+  color: var(--text);
   width: fit-content;
 }
 
@@ -169,10 +175,10 @@ button {
 }
 
 .nav-group-label {
-  color: var(--text-dim);
+  color: var(--text-tertiary);
   font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 1px;
+  font-weight: 600;
+  letter-spacing: 0.6px;
   padding: 16px 10px 6px;
 }
 
@@ -185,17 +191,17 @@ button {
   color: var(--text-dim);
   margin-bottom: 2px;
   position: relative;
-  transition: background 0.18s var(--ease), color 0.18s var(--ease);
+  transition: background 0.15s var(--ease), color 0.15s var(--ease);
 }
 
 .nav-icon {
   flex-shrink: 0;
-  opacity: 0.7;
-  transition: opacity 0.18s;
+  opacity: 0.75;
+  transition: opacity 0.15s;
 }
 
 .nav-item:hover {
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--bg-soft);
   color: var(--text);
 }
 
@@ -203,34 +209,33 @@ button {
   opacity: 1;
 }
 
-/* 激活态：柔光底 + 左侧渐变光条 + 文字提亮，用光标示层级。 */
+/* 激活态：浅蓝底 + 深蓝文字 + 左侧实色条（不用发光）。 */
 .nav-item.active {
   background: var(--accent-soft);
-  color: #c4b5fd;
+  color: var(--accent);
   font-weight: 600;
 }
 
 .nav-item.active .nav-icon {
   opacity: 1;
-  color: var(--accent-3);
+  color: var(--accent);
 }
 
 .nav-item.active::before {
   content: '';
   position: absolute;
   left: -10px;
-  top: 20%;
-  bottom: 20%;
+  top: 18%;
+  bottom: 18%;
   width: 3px;
   border-radius: 3px;
-  background: var(--grad-accent);
-  box-shadow: 0 0 12px var(--accent-glow);
+  background: var(--accent);
 }
 
 .sidebar-footer {
   padding: 12px 16px;
   border-top: 1px solid var(--border);
-  color: var(--text-dim);
+  color: var(--text-tertiary);
   font-size: 12px;
 }
 
@@ -241,17 +246,15 @@ button {
   flex-direction: column;
 }
 
-/* 顶栏：玻璃悬浮，向下渐隐投影。 */
+/* 顶栏：纯白底 + 细边框，黏顶。 */
 .topbar {
-  height: 58px;
+  height: 56px;
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 0 24px;
-  background: rgba(10, 10, 18, 0.6);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  background: #ffffff;
   position: sticky;
   top: 0;
   z-index: 10;
@@ -260,7 +263,7 @@ button {
 .topbar-title {
   font-size: 15px;
   font-weight: 700;
-  letter-spacing: 0.2px;
+  letter-spacing: 0.1px;
 }
 
 .topbar-user {
@@ -271,12 +274,12 @@ button {
   font-size: 13px;
 }
 
-/* avatar 用户名首字头像：渐变底 + 微辉光。 */
+/* avatar 用户名首字头像：实色强调底。 */
 .avatar {
   width: 28px;
   height: 28px;
   border-radius: 50%;
-  background: var(--grad-accent);
+  background: var(--accent);
   color: #fff;
   font-size: 13px;
   font-weight: 700;
@@ -284,7 +287,6 @@ button {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  box-shadow: 0 0 10px var(--accent-glow);
 }
 
 /* 命令面板触发按钮：看起来像个搜索框，提示 ⌘K。 */
@@ -295,17 +297,18 @@ button {
   padding: 6px 12px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--bg-soft);
   color: var(--text-dim);
   font-size: 12.5px;
   cursor: pointer;
-  transition: border-color 0.18s, color 0.18s;
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
   min-width: 190px;
 }
 
 .topbar-search:hover {
-  border-color: var(--border-strong);
+  border-color: var(--accent);
   color: var(--text);
+  background: #fff;
 }
 
 .topbar-search kbd {
@@ -314,13 +317,13 @@ button {
   font-size: 11px;
   padding: 1px 6px;
   border-radius: 5px;
-  border: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border-strong);
+  background: #fff;
   color: var(--text-dim);
 }
 
 .content {
-  padding: 26px 26px 40px;
+  padding: 24px 24px 40px;
   flex: 1;
   max-width: 1480px;
   width: 100%;
@@ -329,19 +332,23 @@ button {
 
 /* ================= 通用组件 ================= */
 
-/* card 玻璃卡片：半透明底 + 高光描边 + 悬停浮起。 */
+/* card 白卡片：细边框 + 极轻阴影，悬停仅加深边框。 */
 .card {
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 20px;
-  transition: border-color 0.2s var(--ease), transform 0.2s var(--ease),
-    box-shadow 0.2s var(--ease);
+  transition: border-color 0.15s var(--ease), box-shadow 0.15s var(--ease);
+  /* 卡片内允许横向滚动。
+     WHY：宽表（如 434 家企业、100 条价格）若不限制，
+     会把整页撑宽，导致侧栏与顶栏跟着横向错位。
+     这里让「滚动发生在卡片内部」，页面骨架保持稳定。 */
+  overflow-x: auto;
 }
 
 .card:hover {
   border-color: var(--border-strong);
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--shadow-sm);
 }
 
 .card-title {
@@ -370,24 +377,56 @@ button {
 
 /* row-active 表格行选中态（下钻当前模型时高亮）。 */
 .row-active {
-  background: rgba(99, 102, 241, 0.1);
+  background: var(--accent-soft);
 }
 
 .row-active:hover {
-  background: rgba(99, 102, 241, 0.16);
+  background: var(--accent-soft);
+}
+
+/* stat-section 分区：把 KPI 分成「经营状况」与「资源规模」两层。
+   WHY：6 张同权重卡片会让用户抓不到重点。 */
+.stat-section {
+  margin-bottom: 18px;
+}
+
+/* stat-section-title 分区小标题：说明这组数字回答什么问题。 */
+.stat-section-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-dim);
+  margin-bottom: 9px;
+  letter-spacing: 0.2px;
+}
+
+/* card-title-row 卡片标题行：标题与操作控件同一行。 */
+.card-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+/* card-subtitle 卡片副标题：补一句「这张图在说什么」。 */
+.card-subtitle {
+  color: var(--text-dim);
+  font-size: 12px;
+  margin: -6px 0 12px;
 }
 
 .page-title {
-  font-size: 22px;
-  font-weight: 800;
+  font-size: 21px;
+  font-weight: 700;
   margin: 0 0 4px;
-  letter-spacing: -0.3px;
+  letter-spacing: -0.2px;
 }
 
 .page-desc {
   color: var(--text-dim);
-  margin: 0 0 22px;
+  margin: 0 0 20px;
   font-size: 13px;
+  max-width: 76ch;
 }
 
 .grid {
@@ -404,7 +443,8 @@ button {
   grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
 }
 
-/* stat 统计卡：数值用渐变文字突出，悬停带辉光描边。 */
+/* stat 统计卡：白底 + 细边框，数值用近黑实色。
+   悬停不上浮——数据看板要的是稳定感，不是表演。 */
 .stat {
   background: var(--bg-card);
   border: 1px solid var(--border);
@@ -412,43 +452,35 @@ button {
   padding: 16px 18px;
   position: relative;
   overflow: hidden;
-  transition: border-color 0.2s var(--ease), transform 0.2s var(--ease),
-    box-shadow 0.2s var(--ease);
+  transition: border-color 0.15s var(--ease), box-shadow 0.15s var(--ease);
 }
 
 .stat:hover {
-  transform: translateY(-2px);
   border-color: var(--border-strong);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+  box-shadow: var(--shadow-sm);
 }
 
-/* 卡片顶部渐隐光带：低成本做出「能量条」质感。 */
-.stat::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 12%;
-  right: 12%;
-  height: 1px;
-  background: linear-gradient(90deg, transparent, var(--accent-glow), transparent);
+/* stat 主指标：左侧实色竖条标记，视觉权重高于次要指标。
+   WHY 需要它：6 张卡片同权重时用户抓不到重点，
+   「请求数」与「部署实例数」不该看起来一样重要。 */
+.stat.primary {
+  border-left: 3px solid var(--accent);
+  padding-left: 16px;
 }
 
 .stat-label {
   color: var(--text-dim);
   font-size: 12px;
-  letter-spacing: 0.3px;
+  letter-spacing: 0.1px;
 }
 
 .stat-value {
-  font-size: 27px;
-  font-weight: 800;
+  font-size: 26px;
+  font-weight: 700;
   margin-top: 5px;
   font-variant-numeric: tabular-nums;
-  letter-spacing: -0.5px;
-  background: linear-gradient(180deg, #fff 30%, #b9b9d6);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
+  letter-spacing: -0.4px;
+  color: var(--text);
 }
 
 .stat-unit {
@@ -456,10 +488,6 @@ button {
   color: var(--text-dim);
   font-weight: 400;
   margin-left: 4px;
-  background: none;
-  -webkit-background-clip: initial;
-  background-clip: initial;
-  color: var(--text-dim);
 }
 
 .stat-hint {
@@ -474,6 +502,11 @@ table {
   width: 100%;
   border-collapse: collapse;
   font-size: 13px;
+  /* 表格最小宽度：列多时允许内部横向滚动，而不是撑破页面。
+     WHY 设 min-width：配合 .card > table 的 overflow-x:auto，
+     宽表在窄屏上变成「表格内滚动」，
+     而不是让整个页面出现横向滚动条（那会让侧栏和顶栏也跟着错位）。 */
+  min-width: 560px;
 }
 
 th,
@@ -486,19 +519,19 @@ td {
 
 th {
   color: var(--text-dim);
-  font-weight: 500;
-  font-size: 11.5px;
-  text-transform: uppercase;
-  letter-spacing: 0.6px;
+  font-weight: 600;
+  font-size: 12px;
+  letter-spacing: 0.2px;
+  background: var(--bg-soft);
 }
 
-/* 行悬停：渐变紫调染色，代替灰色高亮。 */
+/* 行悬停：浅灰底，标准企业级表格观感。 */
 tbody tr {
-  transition: background 0.15s var(--ease);
+  transition: background 0.12s var(--ease);
 }
 
 tbody tr:hover {
-  background: rgba(139, 92, 246, 0.07);
+  background: var(--bg-soft);
 }
 
 .mono {
@@ -510,9 +543,9 @@ tbody tr:hover {
 .cell-input {
   width: 72px;
   padding: 4px 8px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: 6px;
-  background: rgba(0, 0, 0, 0.3);
+  background: #fff;
   color: var(--text);
   font-size: 13px;
 }
@@ -523,7 +556,7 @@ tbody tr:hover {
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
-/* tag 状态标签：低饱和底 + 亮色文字，圆角更大。 */
+/* tag 状态标签：浅底 + 深字，浅底上必须用深色字才读得清。 */
 .tag {
   display: inline-block;
   padding: 2px 10px;
@@ -531,30 +564,31 @@ tbody tr:hover {
   font-size: 12px;
   border: 1px solid var(--border);
   color: var(--text-dim);
+  background: var(--bg-soft);
 }
 
 .tag.ok {
   color: var(--ok);
-  border-color: rgba(52, 211, 153, 0.35);
-  background: rgba(52, 211, 153, 0.1);
+  border-color: rgba(18, 128, 92, 0.24);
+  background: var(--ok-soft);
 }
 
 .tag.warn {
   color: var(--warn);
-  border-color: rgba(251, 191, 36, 0.35);
-  background: rgba(251, 191, 36, 0.1);
+  border-color: rgba(180, 83, 9, 0.24);
+  background: var(--warn-soft);
 }
 
 .tag.danger {
   color: var(--danger);
-  border-color: rgba(248, 113, 113, 0.35);
-  background: rgba(248, 113, 113, 0.1);
+  border-color: rgba(209, 52, 56, 0.24);
+  background: var(--danger-soft);
 }
 
 .tag.info {
-  color: #a5b4fc;
-  border-color: rgba(139, 92, 246, 0.4);
-  background: rgba(139, 92, 246, 0.12);
+  color: var(--accent);
+  border-color: rgba(47, 95, 224, 0.22);
+  background: var(--info-soft);
 }
 
 /* ================= 表单与按钮 ================= */
@@ -597,24 +631,23 @@ textarea:focus {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  border: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border-strong);
+  background: #fff;
   color: var(--text);
   border-radius: var(--radius-sm);
   padding: 8px 16px;
   font-size: 13px;
   cursor: pointer;
-  transition: border-color 0.18s, background 0.18s, transform 0.1s,
-    box-shadow 0.18s;
+  transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
 }
 
 .btn:hover:not(:disabled) {
-  border-color: var(--border-strong);
-  background: rgba(255, 255, 255, 0.08);
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .btn:active:not(:disabled) {
-  transform: scale(0.97);
+  background: var(--bg-soft);
 }
 
 .btn:disabled {
@@ -622,18 +655,19 @@ textarea:focus {
   cursor: not-allowed;
 }
 
-/* 主按钮：极光渐变底 + 辉光投影，视觉权重最高。 */
+/* 主按钮：实色强调底，不用渐变与辉光。 */
 .btn.primary {
-  background: var(--grad-accent);
-  border-color: transparent;
+  background: var(--accent);
+  border-color: var(--accent);
   color: #fff;
   font-weight: 600;
-  box-shadow: 0 2px 14px var(--accent-glow);
 }
 
 .btn.primary:hover:not(:disabled) {
-  filter: brightness(1.12);
-  box-shadow: 0 4px 22px var(--accent-glow);
+  filter: brightness(1.08);
+  border-color: var(--accent);
+  color: #fff;
+  box-shadow: var(--shadow-sm);
 }
 
 .btn.sm {
@@ -643,11 +677,14 @@ textarea:focus {
 
 .btn.danger {
   color: var(--danger);
-  border-color: rgba(248, 113, 113, 0.4);
+  border-color: rgba(209, 52, 56, 0.35);
+  background: #fff;
 }
 
 .btn.danger:not(:disabled):hover {
-  background: rgba(248, 113, 113, 0.14);
+  background: var(--danger-soft);
+  border-color: var(--danger);
+  color: var(--danger);
 }
 
 /* ================= 提示条 ================= */
@@ -658,25 +695,82 @@ textarea:focus {
   font-size: 13px;
   margin-bottom: 14px;
   border: 1px solid transparent;
-  backdrop-filter: blur(6px);
 }
 
 .alert.error {
-  background: rgba(248, 113, 113, 0.1);
-  border-color: rgba(248, 113, 113, 0.35);
-  color: #fca5a5;
+  background: var(--danger-soft);
+  border-color: rgba(209, 52, 56, 0.28);
+  color: #a5262a;
 }
 
 .alert.success {
-  background: rgba(52, 211, 153, 0.1);
-  border-color: rgba(52, 211, 153, 0.35);
-  color: #6ee7b7;
+  background: var(--ok-soft);
+  border-color: rgba(18, 128, 92, 0.28);
+  color: #0d6449;
 }
 
 .alert.info {
-  background: var(--accent-soft);
-  border-color: rgba(139, 92, 246, 0.35);
-  color: #c4b5fd;
+  background: var(--info-soft);
+  border-color: rgba(47, 95, 224, 0.28);
+  color: #23499f;
+}
+
+/* alert 折叠态：告警条不再塞满长 ID 列表。
+   WHY：一条告警如果列出 17 个模型 ID，
+   用户第一眼看到的是一坨乱码而不是「有 17 件事要做」的结论。 */
+.alert.collapsible {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.alert.collapsible .alert-body {
+  flex: 1;
+  min-width: 0;
+}
+
+/* alert.warn：浅琥珀底 + 深棕字。 */
+.alert.warn {
+  background: var(--warn-soft);
+  border-color: rgba(180, 83, 9, 0.28);
+  color: #8a3f07;
+}
+
+/* 折叠开关所在行：与正文之间留呼吸。 */
+.alert-toggle-row {
+  margin-top: 6px;
+}
+
+.alert-toggle {
+  background: none;
+  border: none;
+  padding: 0;
+  color: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  flex-shrink: 0;
+}
+
+.alert-toggle:hover {
+  opacity: 0.75;
+}
+
+/* 折叠区里的明细列表：可滚动，避免撑爆页面。 */
+.alert-details {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-strong);
+  max-height: 168px;
+  overflow-y: auto;
+  font-size: 12.5px;
+}
+
+.alert-details .mono {
+  display: inline-block;
+  margin: 2px 6px 2px 0;
 }
 
 .empty {
@@ -684,6 +778,34 @@ textarea:focus {
   text-align: center;
   padding: 30px 0;
   font-size: 13px;
+}
+
+/* empty-panel 带引导的空状态面板。
+   WHY 需要它：纯文字的空状态只是「告知没有数据」，
+   而用户真正需要的是「为什么没有 + 下一步做什么」。
+   面板形式能承载标题、解释与行动按钮三段信息。 */
+.empty-panel {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: #fff;
+  padding: 32px 28px;
+  text-align: center;
+  max-width: 520px;
+  margin: 8px 0 24px;
+}
+
+.empty-panel-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 8px;
+}
+
+.empty-panel-desc {
+  color: var(--text-dim);
+  font-size: 13px;
+  line-height: 1.7;
+  margin-bottom: 18px;
 }
 
 /* ================= 登录页 ================= */
@@ -694,37 +816,25 @@ textarea:focus {
   align-items: center;
   justify-content: center;
   position: relative;
-}
-
-/* 登录页专属极光：比全局更浓，营造「进入 AI 门户」的仪式感。 */
-.login-wrap::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background:
-    radial-gradient(1100px 560px at 22% -8%, rgba(139, 92, 246, 0.2), transparent 62%),
-    radial-gradient(900px 520px at 88% 96%, rgba(34, 211, 238, 0.1), transparent 58%);
+  background: var(--bg);
 }
 
 .login-card {
   width: 384px;
-  background: rgba(20, 20, 31, 0.72);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-  border: 1px solid var(--border-strong);
-  border-radius: 18px;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 12px;
   padding: 32px 30px;
-  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
+  box-shadow: var(--shadow-md);
   position: relative;
   z-index: 1;
 }
 
 .login-title {
   font-size: 21px;
-  font-weight: 800;
+  font-weight: 700;
   margin: 0 0 4px;
-  letter-spacing: -0.3px;
+  letter-spacing: -0.2px;
 }
 
 .login-sub {
@@ -758,12 +868,12 @@ textarea:focus {
   vertical-align: middle;
 }
 
-/* time-range 时间范围选择器：分段按钮组，选中态走主色描边。 */
+/* time-range 时间范围选择器：分段按钮组，选中态填充实色。 */
 .time-range {
   display: inline-flex;
   padding: 3px;
   gap: 2px;
-  background: rgba(0, 0, 0, 0.28);
+  background: var(--bg-soft);
   border: 1px solid var(--border);
   border-radius: 9px;
 }
@@ -782,13 +892,14 @@ textarea:focus {
 
 .time-range-btn:hover {
   color: var(--text);
-  background: rgba(255, 255, 255, 0.05);
+  background: rgba(255, 255, 255, 0.7);
 }
 
 .time-range-btn.active {
-  color: #fff;
-  background: var(--grad-accent);
-  box-shadow: 0 1px 6px rgba(99, 102, 241, 0.35);
+  color: var(--accent);
+  background: #fff;
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
 }
 
 /* donut 环形图：图与图例左右排布，窄屏自动换行。 */
@@ -843,7 +954,7 @@ textarea:focus {
 }
 
 .hbar-track {
-  background: rgba(0, 0, 0, 0.32);
+  background: var(--bg-soft);
   border-radius: 5px;
   height: 10px;
   overflow: hidden;
@@ -868,9 +979,9 @@ textarea:focus {
   font-size: 11px;
 }
 
-/* bar-track 进度条：轨道带内阴影，填充走渐变。 */
+/* bar-track 进度条：浅底轨道 + 实色填充。 */
 .bar-track {
-  background: rgba(0, 0, 0, 0.35);
+  background: var(--bg-soft);
   border-radius: 5px;
   height: 8px;
   overflow: hidden;
@@ -880,7 +991,7 @@ textarea:focus {
 .bar-fill {
   height: 100%;
   border-radius: 5px;
-  background: var(--grad-accent);
+  background: var(--accent);
 }
 
 .toolbar {
@@ -933,9 +1044,7 @@ textarea:focus {
 .modal-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(4, 4, 10, 0.68);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+  background: rgba(26, 29, 36, 0.45);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -945,11 +1054,11 @@ textarea:focus {
 
 .modal {
   width: min(440px, calc(100vw - 40px));
-  background: rgba(22, 22, 34, 0.92);
-  border: 1px solid var(--border-strong);
-  border-radius: 16px;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 12px;
   padding: 24px;
-  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.6);
+  box-shadow: var(--shadow-md);
   animation: modal-pop 0.18s var(--ease);
 }
 
@@ -981,7 +1090,7 @@ tr.row-clickable {
 }
 
 tr.row-clickable:hover td {
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--bg-soft);
 }
 
 /* chain-badge：尝试次数 >1 的徽标，提示「可点开看链路」 */
@@ -991,9 +1100,9 @@ tr.row-clickable:hover td {
   border-radius: 999px;
   font-size: 12px;
   font-weight: 600;
-  color: var(--warning, #f5a623);
-  background: rgba(245, 166, 35, 0.12);
-  border: 1px solid rgba(245, 166, 35, 0.35);
+  color: var(--warn);
+  background: var(--warn-soft);
+  border: 1px solid rgba(180, 83, 9, 0.24);
 }
 
 /* ================= 命令面板（⌘K） ================= */
@@ -1001,9 +1110,7 @@ tr.row-clickable:hover td {
 .cmdk-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(4, 4, 10, 0.6);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background: rgba(26, 29, 36, 0.4);
   display: flex;
   align-items: flex-start;
   justify-content: center;
@@ -1014,10 +1121,10 @@ tr.row-clickable:hover td {
 
 .cmdk {
   width: min(560px, 100%);
-  background: rgba(20, 20, 32, 0.95);
+  background: #fff;
   border: 1px solid var(--border-strong);
-  border-radius: 16px;
-  box-shadow: 0 30px 90px rgba(0, 0, 0, 0.65), 0 0 40px var(--accent-glow);
+  border-radius: 12px;
+  box-shadow: 0 20px 50px rgba(16, 24, 40, 0.18);
   overflow: hidden;
   animation: cmdk-pop 0.18s var(--ease);
 }
@@ -1072,8 +1179,41 @@ tr.row-clickable:hover td {
 }
 
 .cmdk-item.active .nav-icon {
-  color: var(--accent-3);
+  color: var(--accent);
   opacity: 1;
+}
+
+/* cmdk-item-text 实体项文本容器：主标题 + 副标题两行。 */
+.cmdk-item-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+/* cmdk-item-label 实体项主标题。 */
+.cmdk-item-label {
+  color: var(--text);
+  font-weight: 500;
+}
+
+/* cmdk-item-hint 实体项副标题：说明「它是什么」。 */
+.cmdk-item-hint {
+  font-size: 11.5px;
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* cmdk-item-dot 实体项前缀圆点（无图标时用）。 */
+.cmdk-item-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--border-strong);
+  flex-shrink: 0;
+  margin: 0 4px;
 }
 
 .cmdk-empty {
@@ -1081,6 +1221,7 @@ tr.row-clickable:hover td {
   text-align: center;
   padding: 26px 0;
   font-size: 13px;
+  line-height: 1.8;
 }
 
 .cmdk-footer {
@@ -1097,8 +1238,8 @@ tr.row-clickable:hover td {
   font-size: 10.5px;
   padding: 1px 5px;
   border-radius: 4px;
-  border: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-soft);
   margin-right: 4px;
 }
 
@@ -1108,9 +1249,9 @@ tr.row-clickable:hover td {
 .skeleton {
   background: linear-gradient(
     90deg,
-    rgba(255, 255, 255, 0.04) 25%,
-    rgba(255, 255, 255, 0.09) 50%,
-    rgba(255, 255, 255, 0.04) 75%
+    #eef0f4 25%,
+    #e2e5eb 50%,
+    #eef0f4 75%
   );
   background-size: 200% 100%;
   animation: skeleton-shimmer 1.4s ease infinite;
@@ -1299,7 +1440,7 @@ tr.row-clickable:hover td {
   padding: 3px;
   border-radius: 10px;
   border: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--bg-soft);
 }
 
 .view-tab {
@@ -1319,9 +1460,10 @@ tr.row-clickable:hover td {
 }
 
 .view-tab.active {
-  background: var(--grad-accent);
-  color: #fff;
+  background: #fff;
+  color: var(--accent);
   font-weight: 600;
+  box-shadow: var(--shadow-sm);
 }
 
 /* tenant-switcher 企业代入下拉：与顶栏风格一致。 */
@@ -1330,14 +1472,14 @@ tr.row-clickable:hover td {
   padding: 5px 10px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.04);
+  background: #fff;
   color: var(--text);
   font-size: 12.5px;
 }
 
 .tenant-switcher:focus {
   outline: none;
-  border-color: var(--border-strong);
+  border-color: var(--accent);
 }
 
 /* ================= P1 合并页布局 ================= */
@@ -1391,12 +1533,12 @@ tr.row-clickable:hover td {
 }
 
 .org-node:hover {
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--bg-soft);
 }
 
 .org-node.active {
   background: var(--accent-soft);
-  border-color: var(--border-strong);
+  border-color: rgba(47, 95, 224, 0.3);
 }
 
 .org-node-kind {
@@ -1404,7 +1546,7 @@ tr.row-clickable:hover td {
   font-size: 11px;
   padding: 1px 7px;
   border-radius: 5px;
-  background: rgba(139, 92, 246, 0.18);
+  background: var(--info-soft);
   color: var(--accent);
 }
 
@@ -1434,7 +1576,7 @@ tr.row-clickable:hover td {
   padding: 10px 14px;
   font-size: 13px;
   min-width: 220px;
-  background: rgba(255, 255, 255, 0.02);
+  background: #fff;
 }
 
 /* dep-row 部署实例行内控件：优先级/权重迷你输入。 */

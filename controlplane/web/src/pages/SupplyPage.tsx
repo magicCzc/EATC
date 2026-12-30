@@ -12,6 +12,7 @@
  */
 
 import { useEffect, useMemo, useState } from 'react'
+import { useSearchParams, Link } from 'react-router-dom'
 import {
   createDeployment,
   createModel,
@@ -81,6 +82,13 @@ export default function SupplyPage() {
   const canWriteModel = hasPermission(PERM.modelWrite)
   const canWriteConfig = hasPermission(PERM.configWrite)
   const canWriteComponent = hasPermission(PERM.componentWrite)
+
+  // searchParams 读 URL 查询参数，用于命令面板跳转时的模型定位。
+  //
+  // WHY：模型目录可能有几十上百个条目，
+  // 从搜索跳过来还让用户在表格里找，等于搜索没生效。
+  const [searchParams] = useSearchParams()
+  const focusModelSlug = (searchParams.get('model') ?? '').trim().toLowerCase()
 
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
@@ -204,6 +212,17 @@ export default function SupplyPage() {
     })
     return map
   }, [deployments])
+
+  // visibleModels 是按 URL 定位参数过滤后的模型列表。
+  //
+  // 无定位参数时返回全部（保持默认行为不变）；
+  // 有定位参数时只留 slug 命中的那一个。
+  const visibleModels = useMemo(() => {
+    if (!focusModelSlug) {
+      return models
+    }
+    return models.filter((m) => m.slug.toLowerCase() === focusModelSlug)
+  }, [models, focusModelSlug])
 
   /**
    * submitCreateProvider 新建供应商。
@@ -406,10 +425,9 @@ export default function SupplyPage() {
 
   return (
     <div>
-      <h1 className="page-title">模型与供给</h1>
+      <h1 className="page-title">模型与渠道</h1>
       <p className="page-desc">
-        供给侧一站式：模型目录（供应商 → 模型 → 部署，Fallback 配置入口）、
-        价格版本（按 1K Token 计价，单位分）与运行组件状态。
+        接了哪些模型、怎么定价——账单上的数字从这来。
       </p>
 
       {error && <div className="alert error">{error}</div>}
@@ -428,9 +446,16 @@ export default function SupplyPage() {
       {/* ===== 模型目录卡 ===== */}
       <div className="card" style={{ marginBottom: 18 }}>
         <div className="card-title">
-          模型目录（{providers.length} 供应商 · {models.length} 模型 ·{' '}
+          接了哪些模型（{providers.length} 供应商 · {models.length} 模型 ·{' '}
           {deployments.length} 部署实例）
         </div>
+        {focusModelSlug && (
+          // 定位提示：说明为什么只剩一个模型，并给回退出口。
+          <div className="card-subtitle">
+            已从全局搜索定位到「{focusModelSlug}」。
+            <Link to="/supply">查看全部 {models.length} 个模型</Link>。
+          </div>
+        )}
 
         {canWriteModel && (
           <>
@@ -607,7 +632,10 @@ export default function SupplyPage() {
         )}
 
         {models.length === 0 ? (
-          <div className="empty">暂无模型，先新建供应商与模型</div>
+          <div className="empty">
+            还没有接入任何模型。先在上面建一个供应商，再在它下面建模型，
+            业务方才有东西可调。
+          </div>
         ) : (
           <div className="table-wrap">
             <table>
@@ -621,11 +649,19 @@ export default function SupplyPage() {
                 </tr>
               </thead>
               <tbody>
-                {models.map((m) => {
+                {visibleModels.map((m) => {
                   const deps = deploymentsByModelId.get(m.id) ?? []
                   const hasPrice = latestVersionByModel.has(m.slug)
                   return (
-                    <tr key={m.id}>
+                    <tr
+                      key={m.id}
+                      className={
+                        focusModelSlug &&
+                        m.slug.toLowerCase() === focusModelSlug
+                          ? 'row-active'
+                          : undefined
+                      }
+                    >
                       <td className="mono">{m.slug}</td>
                       <td>{m.model_type}</td>
                       <td>
@@ -805,7 +841,10 @@ export default function SupplyPage() {
         <div className="card">
           <div className="card-title">价格版本（{prices.length}）</div>
           {prices.length === 0 ? (
-            <div className="empty">暂无价格配置——上方黄条列出的模型需要补配</div>
+            <div className="empty">
+              还没有配过价格。没有价格就没法算成本，账单会偏低——
+              在上方表单给模型配一个价格版本。
+            </div>
           ) : (
             <div className="table-wrap" style={{ maxHeight: 320, overflowY: 'auto' }}>
               <table>
@@ -857,7 +896,10 @@ export default function SupplyPage() {
       <div className="card">
         <div className="card-title">运行组件（{components.length}）</div>
         {components.length === 0 ? (
-          <div className="empty">尚未登记任何组件实例</div>
+          <div className="empty">
+            还没有登记运行组件。组件由运维侧接入后会自动出现在这里，
+            用来确认各个网关节点是否在线。
+          </div>
         ) : (
           <div className="component-strip">
             {components.map((c) => {
@@ -883,7 +925,7 @@ export default function SupplyPage() {
         )}
         {canWriteComponent && (
           <div className="stat-hint" style={{ marginTop: 10 }}>
-            组件登记/删除已收敛至运维流程；此处为只读状态视图。
+            组件的增删由运维流程接管，这里只能查看各节点的状态。
           </div>
         )}
       </div>

@@ -73,6 +73,12 @@ export const NAV_ICONS: Record<string, string> = {
  *   - 旧版「用量分析 / 成本明细 / 调用流水」3 页合并为「用量与成本」1 页
  *     （聚合在上、流水同页切换）；「组织架构 / 成员管理 / 访问凭证」合并为
  *     「组织与接入」；「访问策略 / 额度预算」合并为「策略与额度」。
+ *
+ * 命名原则（对标 New API 等中转站控制台）：
+ *   - 不用「XX中心」这种机构化后缀——「中心」不告诉用户能干什么，
+ *     「配置中心」不如「配置发布」直观，「告警中心」不如「预算告警」直观。
+ *   - 名字用用户会脱口而出的词：模型、密钥、用量、成本、策略、额度、审计。
+ *   - 每个页面配一句「能干什么」的说明，悬停即可见。
  */
 export const TENANT_NAV_GROUPS: NavGroup[] = [
   {
@@ -80,28 +86,28 @@ export const TENANT_NAV_GROUPS: NavGroup[] = [
     items: [
       {
         path: '/',
-        label: '总览看板',
+        label: '概览看板',
         icon: 'dashboard',
-        desc: '企业 AI 用量、成本与健康的实时视图',
+        desc: '一眼看清本企业的用量、成本与异常',
       },
       {
         path: '/analytics',
-        label: '分析洞察',
+        label: '效率分析',
         icon: 'insight',
         perm: 'usage:read',
-        desc: '缓存收益、错误根因与模型健康度',
+        desc: '缓存省了多少、错在哪、哪个模型最慢',
       },
     ],
   },
   {
-    title: '流量与成本',
+    title: '用量与费用',
     items: [
       {
         path: '/usage-cost',
         label: '用量与成本',
         icon: 'usage',
         perm: 'usage:read',
-        desc: '用量趋势、成本明细与调用流水',
+        desc: '花了多少 Token、多少钱，每次调用明细可查',
       },
     ],
   },
@@ -113,52 +119,52 @@ export const TENANT_NAV_GROUPS: NavGroup[] = [
         label: '组织与接入',
         icon: 'org',
         perm: 'org:department:read',
-        desc: '部门/项目/应用、成员与访问凭证',
+        desc: '部门、项目、成员与访问密钥',
       },
     ],
   },
   {
-    title: '策略与额度',
+    title: '管控策略',
     items: [
       {
         path: '/policy-budget',
-        label: '策略与额度',
+        label: '访问策略与额度',
         icon: 'policy',
         perm: 'policy:read',
-        desc: '访问控制与 Token 限额配置',
-      },
-      {
-        path: '/config-center',
-        label: '配置中心',
-        icon: 'config',
-        perm: 'config:read',
-        desc: '配置版本、发布下发与变更留痕',
+        desc: '谁能用哪些模型、每月最多花多少',
       },
       {
         path: '/agent-governance',
-        label: '智能体治理',
+        label: '智能体管理',
         icon: 'agent',
         perm: 'agent:read',
-        desc: '智能体注册表、行为审计与禁用熔断',
+        desc: '登记智能体、看它做了什么、必要时停用',
       },
     ],
   },
   {
-    title: '安全与合规',
+    title: '运维与审计',
     items: [
       {
+        path: '/config-center',
+        label: '配置发布',
+        icon: 'config',
+        perm: 'config:read',
+        desc: '改配置出新版本，发布后自动下发到网关',
+      },
+      {
         path: '/alerts',
-        label: '告警中心',
+        label: '预算告警',
         icon: 'alert',
         perm: 'alert:read',
-        desc: '预算阈值预警规则与告警事件处理',
+        desc: '用量快超预算时提前收到提醒',
       },
       {
         path: '/audit',
-        label: '审计日志',
+        label: '操作审计',
         icon: 'audit',
         perm: 'audit:read',
-        desc: '管理动作的完整留痕',
+        desc: '谁在什么时候改了什么，全部留痕',
       },
     ],
   },
@@ -177,13 +183,13 @@ export const PLATFORM_NAV_GROUPS: NavGroup[] = [
     items: [
       {
         path: '/',
-        label: '总览看板',
+        label: '概览看板',
         icon: 'dashboard',
         desc: '全平台流量、成本与资源的运行视图',
       },
       {
         path: '/analytics',
-        label: '分析洞察',
+        label: '效率分析',
         icon: 'insight',
         perm: 'usage:read',
         desc: '全平台缓存收益、错误根因与模型健康度',
@@ -191,25 +197,32 @@ export const PLATFORM_NAV_GROUPS: NavGroup[] = [
     ],
   },
   {
-    title: '供给运营',
+    title: '供给管理',
     items: [
       {
         path: '/supply',
-        label: '模型与供给',
+        label: '模型与渠道',
         icon: 'supply',
         perm: 'model:read',
-        desc: '供应商、模型、部署、价格与组件状态',
+        desc: '接入哪些模型、怎么定价、贵不贵',
+      },
+      {
+        path: '/tenants',
+        label: '企业列表',
+        icon: 'org',
+        perm: 'org:tenant:read',
+        desc: '平台上有哪些企业，各自状态如何',
       },
       {
         path: '/config-center',
-        label: '配置中心',
+        label: '配置发布',
         icon: 'config',
         perm: 'config:read',
         desc: '配置版本、发布下发与变更留痕',
       },
       {
         path: '/agent-governance',
-        label: '智能体治理',
+        label: '智能体管理',
         icon: 'agent',
         perm: 'agent:read',
         desc: '全平台智能体注册表、行为审计与禁用熔断',
@@ -217,18 +230,18 @@ export const PLATFORM_NAV_GROUPS: NavGroup[] = [
     ],
   },
   {
-    title: '财务与合规',
+    title: '财务与审计',
     items: [
       {
         path: '/reconciliation',
-        label: '对账财务',
+        label: '成本对账',
         icon: 'bill',
         perm: 'cost:reconcile:read',
         desc: '上游账单导入与成本对账',
       },
       {
         path: '/audit',
-        label: '平台审计',
+        label: '操作审计',
         icon: 'audit',
         perm: 'audit:read',
         desc: '全平台管理动作留痕',

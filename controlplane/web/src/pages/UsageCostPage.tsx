@@ -16,6 +16,7 @@ import {
 } from '../api/manage'
 import type { AttemptStep, CostRecord, RequestEvent } from '../api/types'
 import { formatCents, formatNumber, formatTime, LineChart } from '../components/Charts'
+import CollapsibleAlert from '../components/CollapsibleAlert'
 import Pager from '../components/Pager'
 import {
   TimeRangePicker,
@@ -77,6 +78,45 @@ export default function UsageCostPage() {
       return [] as string[]
     }
     return [...new Set(stats.summary.map((r) => r.model_slug))].filter(Boolean)
+  }, [stats])
+
+  // failedRequests 是当前时间范围内的失败请求总数。
+  const failedRequests = useMemo(() => {
+    if (!stats) {
+      return 0
+    }
+    return stats.summary.reduce((sum, row) => sum + row.error_count, 0)
+  }, [stats])
+
+  // failedRatio 是失败率（百分比，整数）。
+  //
+  // WHY 用整数百分比：给用户看「失败 23%」比「失败 0.2314」有用，
+  // 小数点后的精度是给机器看的，不是给人看的。
+  const failedRatio = useMemo(() => {
+    const total = stats?.total_requests ?? 0
+    if (total === 0) {
+      return 0
+    }
+    return Math.round((failedRequests / total) * 1000) / 10
+  }, [stats, failedRequests])
+
+  // topFailedModels 是失败最多的模型（最多 5 个），用于告警条明细。
+  const topFailedModels = useMemo(() => {
+    if (!stats) {
+      return [] as { slug: string; failed: number; total: number }[]
+    }
+    const map = new Map<string, { slug: string; failed: number; total: number }>()
+    stats.summary.forEach((row) => {
+      const slug = row.model_slug || '(未指定)'
+      const cur = map.get(slug) ?? { slug, failed: 0, total: 0 }
+      cur.failed += row.error_count
+      cur.total += row.request_count
+      map.set(slug, cur)
+    })
+    return [...map.values()]
+      .filter((m) => m.failed > 0)
+      .sort((a, b) => b.failed - a.failed)
+      .slice(0, 5)
   }, [stats])
 
   // ==== 流水区状态 ====
@@ -187,7 +227,7 @@ export default function UsageCostPage() {
     <div>
       <h1 className="page-title">用量与成本</h1>
       <p className="page-desc">
-        上方看趋势：按时间桶统计请求数与 Token 消耗；下方查明细：调用流水与成本流水同页切换。
+        每次调用花了多少 Token、多少钱，点表格能看单次明细。
       </p>
 
       {error && <div className="alert error">{error}</div>}
@@ -220,10 +260,19 @@ export default function UsageCostPage() {
       ) : (
         <>
           <div className="grid grid-stats">
-            <div className="stat">
+            {/* KPI 分层：主指标（钱与量）用 primary 竖条标记，
+                次要指标（Token 拆分）用普通样式。
+                WHY：一屏 4 个同权重数字，用户不知道该先看哪个。 */}
+            <div className="stat primary">
               <div className="stat-label">总请求数</div>
               <div className="stat-value">
                 {formatNumber(stats?.total_requests ?? 0)}
+              </div>
+            </div>
+            <div className="stat primary">
+              <div className="stat-label">总成本</div>
+              <div className="stat-value">
+                {formatCents(stats?.total_cost_amount ?? 0)}
               </div>
             </div>
             <div className="stat">
@@ -238,13 +287,22 @@ export default function UsageCostPage() {
                 {formatNumber(stats?.total_output_tokens ?? 0)}
               </div>
             </div>
-            <div className="stat">
-              <div className="stat-label">总成本</div>
-              <div className="stat-value">
-                {formatCents(stats?.total_cost_amount ?? 0)}
-              </div>
-            </div>
           </div>
+
+          {/* ===== 问题 → 行动闭环 =====
+              WHY：失败率高是「要处理的事」，不是「一个数字」。
+              这里给结论 + 去哪查，否则用户只能自己盯着表格算比例。 */}
+          {failedRequests > 0 && (
+            <CollapsibleAlert
+              tone={failedRatio >= 10 ? 'error' : 'warn'}
+              title={`${formatNumber(failedRequests)} 次调用失败（占 ${failedRatio}%）`}
+              detail="失败会照常计费，也会拖慢业务方。"
+              action={{ label: '去查失败明细', href: '/analytics' }}
+              items={topFailedModels.map(
+                (m) => `${m.slug}：${m.failed} / ${m.total} 次失败`,
+              )}
+            />
+          )}
 
           <div className="card" style={{ marginBottom: 18 }}>
             <div className="card-title">Token 与失败趋势</div>
@@ -260,7 +318,9 @@ export default function UsageCostPage() {
           <div className="card" style={{ marginBottom: 18 }}>
             <div className="card-title">分模型明细</div>
             {!stats || stats.summary.length === 0 ? (
-              <div className="empty">暂无用量数据</div>
+              <div className="empty">
+                还没有用量数据。等业务方用密钥发过请求后，这里会显示每个模型花了多少 Token。
+              </div>
             ) : (
               <div style={{ overflowX: 'auto' }}>
                 <table>
@@ -368,7 +428,9 @@ export default function UsageCostPage() {
             {requestList.loading ? (
               <div className="empty">加载中…</div>
             ) : requestList.items.length === 0 ? (
-              <div className="empty">暂无匹配的调用流水</div>
+              <div className="empty">
+                没有符合条件的调用流水。换个时间范围或清空筛选条件试试。
+              </div>
             ) : (
               <>
                 <div className="table-wrap">
@@ -432,14 +494,15 @@ export default function UsageCostPage() {
           <>
             <div className="stat-hint" style={{ margin: '8px 0 14px' }}>
               本页 {costList.items.length} 条 · 本页合计 {formatCents(costTotal)}。
-              全量合计以「对账财务」页为准。
+              全量合计以「成本对账」页为准。
             </div>
             {costList.error && <div className="alert error">{costList.error}</div>}
             {costList.loading && !hasLoaded ? (
               <div className="empty">加载中…</div>
             ) : costList.items.length === 0 ? (
               <div className="empty">
-                暂无成本记录。成本由数据面按真实用量结算后写入。
+                还没有成本记录。成本是数据面按真实用量结算后写入的，
+                等模型配好价格并发生调用后就会出现在这里。
               </div>
             ) : (
               <>
@@ -503,7 +566,9 @@ export default function UsageCostPage() {
               {chainLoading && <div className="empty">加载中…</div>}
               {chainError && <div className="alert error">{chainError}</div>}
               {!chainLoading && !chainError && chainSteps.length === 0 && (
-                <div className="empty">无尝试明细（可能被网关拒绝，未到达上游）</div>
+                <div className="empty">
+                  没有尝试明细：这个请求可能刚到网关就被拒绝了（密钥无效或超出策略），压根没发往上游。
+                </div>
               )}
               {chainSteps.length > 0 && (
                 <div className="table-wrap">

@@ -361,9 +361,9 @@ export default function ReconciliationPage() {
   // ---- 详情视图 ----
   if (selectedId !== null) {    return (
       <div>
-        <h1 className="page-title">对账报表 · 期间详情</h1>
+        <h1 className="page-title">成本对账 · 期间详情</h1>
         <p className="page-desc">
-          上游账单与本地用量按模型比对的结果快照与差异明细。
+          把上游账单和本地用量逐个模型比对，找出差异。
         </p>
 
         {detailError && <div className="alert error">{detailError}</div>}
@@ -411,9 +411,12 @@ export default function ReconciliationPage() {
             </div>
 
             <div className="card">
-              <div className="card-title">按模型对账快照</div>
+              <div className="card-title">每个模型的账对得怎么样</div>
               {detail.snapshots.length === 0 ? (
-                <div className="empty">该周期没有模型快照数据</div>
+                <div className="empty">
+                  这个周期没有留下模型快照。通常是导入账单时本地还没有对应的调用记录，
+                  或者这个周期根本没跑过对账。
+                </div>
               ) : (
                 <div style={{ overflowX: 'auto' }}>
                   <table>
@@ -457,7 +460,9 @@ export default function ReconciliationPage() {
               {diffLoading ? (
                 <div className="empty">加载中…</div>
               ) : !diffPageData || diffPageData.items.length === 0 ? (
-                <div className="empty">没有差异明细——两边账目一致</div>
+                <div className="empty">
+                  没有差异明细——这一期上游账单和本地用量完全对得上，账是准的。
+                </div>
               ) : (
                 <>
                   <div style={{ overflowX: 'auto' }}>
@@ -575,7 +580,9 @@ export default function ReconciliationPage() {
             </button>
           </>
         ) : (
-          <div className="empty">未找到该对账周期</div>
+          <div className="empty">
+            找不到这个对账周期了——它可能已被删除。点「返回期间列表」重新选一个。
+          </div>
         )}
       </div>
     )
@@ -584,9 +591,9 @@ export default function ReconciliationPage() {
   // ---- 期间列表视图 ----
   return (
     <div>
-      <h1 className="page-title">对账报表</h1>
+      <h1 className="page-title">成本对账</h1>
       <p className="page-desc">
-        将外部导入的上游供应商账单与本地用量记录逐模型比对，产出差异明细。
+        把上游账单和本地用量逐个模型比对，找出差异。
       </p>
 
       {listError && <div className="alert error">{listError}</div>}
@@ -686,7 +693,8 @@ export default function ReconciliationPage() {
           <div className="empty">加载中…</div>
         ) : periods.length === 0 ? (
           <div className="empty">
-            暂无对账周期。导入一份上游账单后会自动创建并完成首次对账。
+            还没有对账周期。点上方「导入上游账单」导入一份账单，
+            系统会自动建周期并完成首次对账。
           </div>
         ) : (
           <div style={{ overflowX: 'auto' }}>
@@ -736,7 +744,7 @@ export default function ReconciliationPage() {
       </div>
       <div className="card" style={{ marginTop: 18 }}>
         <div className="card-title">
-          定时调度（{schedules.length}）
+          自动对账计划（{schedules.length}）
           <span className="card-title-sub">
             到点自动拉外部账单并对账
           </span>
@@ -745,9 +753,8 @@ export default function ReconciliationPage() {
             自己跟自己核对永远对得上，对账就失去意义。
             没配账单来源时，调度器只标记待对账，等人工上传。 */}
         <div className="stat-hint" style={{ marginBottom: 12 }}>
-          账单必须来自外部（账单 URL 或本地账单文件）。
-          未配置账单来源时，到点只会把账期标记为待对账，等人工上传账单——
-          服务端不会代造账单数据。
+          账单得从外部来（填账单链接，或上传本地账单文件）。
+          没填账单来源时，到点只会把这个账期标成「待对账」，等你手工上传账单。
         </div>
 
         {canWrite && (
@@ -892,7 +899,9 @@ export default function ReconciliationPage() {
         {scheduleLoading ? (
           <div className="empty">加载中…</div>
         ) : schedules.length === 0 ? (
-          <div className="empty">暂无定时调度规则</div>
+          <div className="empty">
+            还没有定时调度规则。加一条就能让系统按月自动拉账单、自动对账，不用手动导入。
+          </div>
         ) : (
           <div style={{ overflowX: 'auto' }}>
             <table>

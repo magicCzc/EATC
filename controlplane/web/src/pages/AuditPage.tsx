@@ -50,9 +50,9 @@ export default function AuditPage() {
 
   return (
     <div>
-      <h1 className="page-title">审计日志</h1>
+      <h1 className="page-title">操作审计</h1>
       <p className="page-desc">
-        控制面的写操作都会留痕，记录操作者、动作、资源与时间，可用于追责与合规。
+        谁在什么时候改了什么，出问题时的追责依据。
       </p>
 
       {list.error && <div className="alert error">{list.error}</div>}
@@ -91,7 +91,8 @@ export default function AuditPage() {
           <div className="empty">加载中…</div>
         ) : visibleLogs.length === 0 ? (
           <div className="empty">
-            暂无审计记录。执行策略发布、预算修改等写操作后会在此显示。
+            还没有操作记录。发布策略、改预算这类写操作做完后，
+            这里会记下谁在什么时候改了什么。
           </div>
         ) : (
           <>

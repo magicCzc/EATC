@@ -388,10 +388,9 @@ export default function PolicyBudgetPage() {
 
   return (
     <div>
-      <h1 className="page-title">策略与额度</h1>
+      <h1 className="page-title">访问策略与额度</h1>
       <p className="page-desc">
-        上方配置「谁能用哪些模型、限多少速率」（访问策略）；下方配置「Token 消耗上限」
-        （额度预算）。两者都绑定到组织层级的任意一级主体。
+        谁能用哪些模型、每月最多花多少。
       </p>
 
       {error && <div className="alert error">{error}</div>}
@@ -447,7 +446,10 @@ export default function PolicyBudgetPage() {
             策略列表（{policies.length}）· 点击行查看规则
           </div>
           {policies.length === 0 ? (
-            <div className="empty">暂无策略</div>
+            <div className="empty">
+              还没有策略。用上方「新建策略」建一条，再在右边给它加规则，
+              就能限制谁能用哪些模型了。
+            </div>
           ) : (
             <div className="table-wrap">
               <table>
@@ -510,11 +512,16 @@ export default function PolicyBudgetPage() {
           </div>
 
           {!current ? (
-            <div className="empty">请先在左侧点击选择一个策略</div>
+            <div className="empty">
+              先在左边点一行策略，这里就会显示它管着谁、能用哪些模型。
+            </div>
           ) : (
             <>
               {rules.length === 0 ? (
-                <div className="empty">该策略暂无规则</div>
+                <div className="empty">
+                  这条策略还没有规则。往下方的「添加规则」里填一条，
+                  告诉网关谁能用哪些模型、限多快。
+                </div>
               ) : (
                 <div className="table-wrap" style={{ marginBottom: 16 }}>
                   <table>
@@ -640,10 +647,10 @@ export default function PolicyBudgetPage() {
 
       {/* ===== 额度预算区 ===== */}
       <div className="card">
-        <div className="card-title">额度预算</div>
+        <div className="card-title">每月花费上限</div>
         <div className="stat-hint" style={{ marginBottom: 12 }}>
-          控制面下发加权 Token 上限，数据面 Redis 桶执行原子预占扣减，两端口径一致。
-          0 = 不限额。
+          给某个部门/项目/应用定一个月度 Token 上限，超了就拦下来。
+          填 0 表示不限额。
         </div>
         {canWriteBudget ? (
           <form className="inline-form" onSubmit={handleSaveBudget}>
@@ -718,7 +725,10 @@ export default function PolicyBudgetPage() {
           预算规则（{budgets.length}）
         </div>
         {budgets.length === 0 ? (
-          <div className="empty">暂无预算规则</div>
+          <div className="empty">
+            还没有设过预算。用上方表单给某个主体定一个月度上限，
+            超额后网关就会拦下来，同时触发「预算告警」。
+          </div>
         ) : (
           <div className="table-wrap">
             <table>

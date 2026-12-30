@@ -125,8 +125,11 @@ export default function WorkspacePage() {
   // 供空态文案区分「平台视图未代入企业」与「会话真的没关联企业」。
   let activeTenantId = sessionTenantId
   let isInPlatformView = false
+  // setPlatformView 是视图切换函数，用于「一键切到企业视图」的引导按钮。
+  let setPlatformView: ((v: boolean) => void) | null = null
   try {
     const view = usePlatformView()
+    setPlatformView = view.setPlatformView
     if (isPlatformAdmin) {
       isInPlatformView = view.platformView
       if (!view.platformView && view.activeTenantId > 0) {
@@ -135,6 +138,15 @@ export default function WorkspacePage() {
     }
   } catch {
     // Provider 外直接用登录会话的租户。
+  }
+
+  // switchToTenantView 切换到企业工作台视图。
+  //
+  // WHY 需要它：平台视图下访问本页是「死胡同」，
+  // 只给一句提示等于让用户自己在顶栏里找切换控件。
+  // 这里直接把视图切过去，省掉一次搜寻。
+  const switchToTenantView = () => {
+    setPlatformView?.(false)
   }
 
   // 五个独立权限位：部门/项目/应用/成员/凭证的写操作分别控制。
@@ -568,15 +580,32 @@ export default function WorkspacePage() {
       <div>
         <h1 className="page-title">组织与接入</h1>
         {isPlatformAdmin && isInPlatformView ? (
-          // 平台运营视图本身不含企业组织数据——这是设计而非故障，
-          // 文案要引导切视图，而不是误导用户以为账号有问题。
-          <div className="empty">
-            当前处于「平台运营」视图，不含企业组织数据。
-            <br />
-            请点击顶栏切换到「企业工作台」，并在右上角选择要代入的企业。
+          // 平台运营视图本身不含企业组织数据——这是设计而非故障。
+          // WHY 给一键切换按钮：原来只写一句「请点击顶栏切换」，
+          // 让用户自己在顶栏里找那个分段控件，找到的成本很高。
+          // 生活化比喻：与其让人自己找开关，不如直接把开关递过去。
+          <div className="empty-panel">
+            <div className="empty-panel-title">这里看不到组织数据</div>
+            <div className="empty-panel-desc">
+              「组织与接入」是按企业视角组织的页面。
+              切到「企业工作台」视图并选择一家企业，就能看到它的部门、成员与密钥。
+            </div>
+            <button
+              type="button"
+              className="btn primary"
+              onClick={switchToTenantView}
+            >
+              切到企业工作台 →
+            </button>
           </div>
         ) : (
-          <div className="empty">登录会话未关联企业，无法展示组织数据。</div>
+          <div className="empty-panel">
+            <div className="empty-panel-title">你的账号还没归属任何企业</div>
+            <div className="empty-panel-desc">
+              组织、成员与访问密钥都挂在企业名下。
+              请联系管理员把你加进某家企业，之后这页就能用了。
+            </div>
+          </div>
         )}
       </div>
     )
@@ -586,8 +615,7 @@ export default function WorkspacePage() {
     <div>
       <h1 className="page-title">组织与接入</h1>
       <p className="page-desc">
-        左侧维护「部门 → 项目 → 应用」层级；右侧管理成员与访问凭证。
-        选中应用节点后，凭证列表按该应用过滤，新签发的凭证也归属该应用。
+        部门、项目、成员和密钥，都在这里建。
       </p>
 
       {error && <div className="alert error">{error}</div>}
@@ -700,7 +728,10 @@ export default function WorkspacePage() {
 
           <div className="org-tree" style={{ marginTop: 12 }}>
             {nodes.length === 0 ? (
-              <div className="empty">该企业下暂无部门、项目与应用</div>
+              <div className="empty">
+                这家企业还没有部门、项目和应用。用上方表单先建一个部门，
+                再在它下面建项目和应用。
+              </div>
             ) : (
               nodes.map((n) => {
                 const key = nodeKey(n.kind, n.id)
@@ -751,7 +782,7 @@ export default function WorkspacePage() {
         {/* ===== 右栏：成员 + 凭证 ===== */}
         <div className="stack">
           <div className="card">
-            <div className="card-title">成员管理（{members.length}）</div>
+            <div className="card-title">成员名单（{members.length}）</div>
             {canWriteMember ? (
               <form className="inline-form" onSubmit={handleAddMember}>
                 <div className="field">
@@ -810,7 +841,10 @@ export default function WorkspacePage() {
               用户不存在时会自动创建（需初始密码）；已存在则直接绑定角色。
             </div>
             {members.length === 0 ? (
-              <div className="empty">该企业暂无成员（或无查看权限）</div>
+              <div className="empty">
+                这家企业还没有成员。用上方表单把人加进来并给他一个角色；
+                如果确定有人却看不到，多半是你的账号没有查看成员的权限。
+              </div>
             ) : (
               <div className="table-wrap">
                 <table>
@@ -850,7 +884,7 @@ export default function WorkspacePage() {
 
           <div className="card">
             <div className="card-title">
-              访问凭证（{visibleCredentials.length}
+              访问密钥（{visibleCredentials.length}
               {selectedAppId > 0 && ' · 按选中应用过滤'}）
             </div>
             {canWriteCredential ? (
@@ -910,7 +944,9 @@ export default function WorkspacePage() {
             </div>
             {visibleCredentials.length === 0 ? (
               <div className="empty">
-                {selectedAppId > 0 ? '该应用下暂无凭证' : '该企业下暂无凭证'}
+                {selectedAppId > 0
+                  ? '这个应用下还没有密钥。用上方表单签发一个，业务方拿它就能调模型了。'
+                  : '这家企业还没有任何密钥。先在左边建好应用，再回来给应用签发密钥。'}
               </div>
             ) : (
               <div className="table-wrap">

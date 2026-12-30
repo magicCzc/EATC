@@ -24,6 +24,7 @@ import { useAuth } from '../auth/AuthContext'
 import { PERM } from '../auth/permissions'
 import { formatNumber, formatTime } from '../components/Charts'
 import ConfirmDialog from '../components/ConfirmDialog'
+import CollapsibleAlert from '../components/CollapsibleAlert'
 import { usePlatformView } from '../App'
 import { useConfirm } from '../hooks/useData'
 import { useSubjectOptions } from '../hooks/useSubjectOptions'
@@ -134,6 +135,14 @@ export default function AlertCenterPage() {
   const [statusFilter, setStatusFilter] = useState('open')
   const [eventsLoading, setEventsLoading] = useState(true)
 
+  // openEvents 是「全部待处理告警」，独立于当前分页与筛选。
+  //
+  // WHY 要单独拉一次：
+  //   告警条要回答的是「有几件事要办」，
+  //   如果拿当前页的 events 算，用户翻到第 2 页就会看到「0 条待处理」，
+  //   明明还有一堆——这是拿分页数据回答全局问题，典型的口径错误。
+  const [openEvents, setOpenEvents] = useState<AlertEvent[]>([])
+
   // 监控主体候选（部门/项目/应用）。
   const subjectOptions = useSubjectOptions(tenantId)
 
@@ -175,6 +184,33 @@ export default function AlertCenterPage() {
   useEffect(() => {
     reloadEvents().catch((err) => setError((err as Error).message))
   }, [reloadEvents])
+
+  // 单独拉取待处理告警：只取第一页 100 条用于计数与摘要展示。
+  //
+  // NOTE: limit=100 是刻意封顶——告警条只需要「数量 + 前几条明细」，
+  //   把全部待处理事件拉下来只为了数个数，是白烧带宽。
+  useEffect(() => {
+    let cancelled = false
+    fetchAlertEvents({
+      tenant_id: explicitQueryTenantId,
+      status: 'open',
+      limit: 100,
+    })
+      .then((data) => {
+        if (!cancelled) {
+          setOpenEvents(data.items)
+        }
+      })
+      .catch(() => {
+        // 拉取失败不阻塞页面：告警条退化为不显示，事件表照常。
+        if (!cancelled) {
+          setOpenEvents([])
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [explicitQueryTenantId])
 
   /**
    * submitRule 提交单条规则（handleCreateRule 与 handleCreateTiers 共用）。
@@ -232,7 +268,7 @@ export default function AlertCenterPage() {
       // 后端对「主体无预算行」返回 404 not found，
       // 翻译成可操作的引导，而不是让用户对着 404 发呆。
       if (msg.includes('不存在') || msg.includes('not found')) {
-        setError('该主体尚未配置预算：请先在「策略与额度」页为它设置预算，再创建告警规则')
+        setError('该主体尚未配置预算：请先在「访问策略与额度」页为它设置预算，再创建告警规则')
       } else {
         setError(msg)
       }
@@ -262,7 +298,7 @@ export default function AlertCenterPage() {
     } catch (err) {
       const msg = (err as Error).message
       if (msg.includes('不存在') || msg.includes('not found')) {
-        setError('该主体尚未配置预算：请先在「策略与额度」页为它设置预算，再创建告警规则')
+        setError('该主体尚未配置预算：请先在「访问策略与额度」页为它设置预算，再创建告警规则')
       } else {
         setError(msg)
       }
@@ -339,15 +375,29 @@ export default function AlertCenterPage() {
 
   return (
     <div>
-      <h1 className="page-title">告警中心</h1>
+      <h1 className="page-title">预算告警</h1>
       <p className="page-desc">
-        为任意组织主体配置预算用量阈值预警（如 80%）。控制面后台每 5 分钟评估一次，
-        当日加权用量达到阈值即产生告警（同规则同日只报一次）；硬性超额拦截仍由网关实时执行。
+        给用量设个警戒线，快超预算时先收到提醒。
       </p>
 
       {error && <div className="alert error">{error}</div>}
       {message && <div className="alert success">{message}</div>}
       <ConfirmDialog state={confirmBox} />
+
+      {/* ===== 问题 → 行动闭环 =====
+          WHY：过去这页只有一张表，用户看到红色就不知道该干什么。
+          现在第一屏给结论 + 处理入口，把「发现问题」接到「解决问题」。
+          生命周期比喻：像医院化验单——先说「哪项超标、要治哪」，
+          再附详细指标，而不是甩一叠化验数据让人自己解读。 */}
+      {openEvents.length > 0 && (
+        <CollapsibleAlert
+          tone="warn"
+          title={`${openEvents.length} 条告警待处理`}
+          detail="这些是用量超警戒线的提醒，处理完才算闭环。"
+          action={{ label: '调整额度或阈值', href: '/policy-budget' }}
+          items={openEvents.map((ev) => `#${ev.id} ${ev.title}`)}
+        />
+      )}
 
       {/* ===== 告警规则区 ===== */}
       <div className="card" style={{ marginBottom: 18 }}>
@@ -458,8 +508,8 @@ export default function AlertCenterPage() {
         )}
         {canWrite && (
           <div className="stat-hint" style={{ marginTop: 8 }}>
-            梯度告警：同一主体可配多条不同阈值规则（如 50/80/100），
-            各自独立评估、按日去重；同阈值重复提交按更新处理。
+            可以给同一个主体配多条不同阈值（如 50%/80%/100%），每条独立判断、
+            每天只提醒一次；阈值填一样则视为修改原规则。
           </div>
         )}
 
@@ -468,7 +518,8 @@ export default function AlertCenterPage() {
         </div>
         {rules.length === 0 ? (
           <div className="empty">
-            暂无告警规则：先为选中的主体配置预算，再创建阈值规则
+            还没有告警规则。先在「访问策略与额度」页给选中的主体设好预算，
+            再回到这里加一条阈值规则就行。
           </div>
         ) : (
           <div className="table-wrap">
@@ -568,7 +619,9 @@ export default function AlertCenterPage() {
           <div className="empty">加载中…</div>
         ) : events.length === 0 ? (
           <div className="empty">
-            {statusFilter === 'open' ? '没有待处理事件' : '暂无告警事件'}
+            {statusFilter === 'open'
+              ? '没有待处理的告警——目前用量都在预算线以内，挺好。'
+              : '还没有触发过告警。等用量涨到阈值时，这里会记录每一次触发。'}
           </div>
         ) : (
           <div className="table-wrap">

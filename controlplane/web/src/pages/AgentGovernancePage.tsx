@@ -360,11 +360,9 @@ export default function AgentGovernancePage() {
 
   return (
     <>
-      <div className="page-title">智能体治理</div>
+      <h1 className="page-title">智能体管理</h1>
       <div className="page-desc">
-        管三件事：谁在这个企业下干活（注册表）、每次干了什么（审计流水）、
-        干得好不好（统计）。禁用智能体不是删档案而是停职——
-        流水照记，网关开始拦它的调用。
+        登记智能体、看它做了什么、必要时停用。
       </div>
 
       {error && <div className="alert error">{error}</div>}
@@ -430,8 +428,8 @@ export default function AgentGovernancePage() {
         <div className="card" style={{ marginBottom: 18 }}>
           <div className="card-title">注册智能体</div>
           <div className="stat-hint" style={{ marginBottom: 12 }}>
-            slug 是调用方在 <code>X-Eatc-Agent</code> 请求头里声明的身份，
-            租户内唯一。注册后才能被治理（禁用熔断、审计留痕）。
+            slug 是调用方在 <code>X-Eatc-Agent</code> 请求头里声明的身份名，
+            同一企业内不能重名。登记后才能对它做停用和审计。
           </div>
           <div className="inline-form" style={{ marginBottom: 10 }}>
             <div className="field">
@@ -533,13 +531,16 @@ export default function AgentGovernancePage() {
           {/* ===== 智能体注册表 ===== */}
           <div className="card" style={{ marginBottom: 18 }}>
             <div className="card-title">
-              智能体注册表（{agents.length}）
+              智能体名单（{agents.length}）
               <span className="card-title-sub">
                 点一行看它的行为流水与统计
               </span>
             </div>
             {agents.length === 0 ? (
-              <div className="empty">暂无智能体</div>
+              <div className="empty">
+                还没有登记过智能体。把你的 AI 助手建个档案、给它发一个密钥，
+                它每次调用就会被记在这里。
+              </div>
             ) : (
               <div className="table-wrap">
                 <table>
@@ -620,7 +621,10 @@ export default function AgentGovernancePage() {
               {detailLoading ? (
                 <div className="empty">加载中…</div>
               ) : !stats ? (
-                <div className="empty">暂无统计数据</div>
+                <div className="empty">
+                  还没有统计到行为数据。等这个智能体实际发起过调用后，
+                  这里会显示它的成功率和平均耗时。
+                </div>
               ) : (
                 <div className="stat-row">
                   <div className="stat">
@@ -668,7 +672,10 @@ export default function AgentGovernancePage() {
               {detailLoading ? (
                 <div className="empty">加载中…</div>
               ) : auditLogs.length === 0 ? (
-                <div className="empty">暂无审计流水</div>
+                <div className="empty">
+                  这个智能体还没有行为流水。等它通过密钥发起调用后，
+                  每一次调用（包括被拦下的）都会记在这里。
+                </div>
               ) : (
                 <div className="table-wrap">
                   <table>

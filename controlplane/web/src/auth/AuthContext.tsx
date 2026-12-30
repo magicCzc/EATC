@@ -13,6 +13,7 @@ import {
 } from 'react'
 import { fetchMe, login as loginApi, logout as logoutApi } from '../api/auth'
 import {
+  ApiError,
   clearSession,
   getAccessToken,
   saveSession,
@@ -32,6 +33,17 @@ export interface AuthState {
   permissions: string[]
   /** loading 是否正在加载会话。 */
   loading: boolean
+  /**
+   * sessionError 是会话恢复失败的临时故障说明（非令牌失效）。
+   *
+   * 说明：
+   *   - 为空表示没有故障；
+   *   - 非空时控制台应展示「服务暂不可用 + 重试」，
+   *     而不是把用户踢回登录页。
+   */
+  sessionError: string
+  /** reloadSession 重新拉取会话（重试按钮用）。 */
+  reloadSession: () => void
   /** login 执行登录并建立会话。 */
   login: (username: string, password: string, tenantSlug?: string) => Promise<void>
   /** setSessionFromTokens 用 SSO 回调带回的令牌建立会话（token 已先落 localStorage）。 */
@@ -57,6 +69,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [isPlatformAdmin, setIsPlatformAdmin] = useState(false)
   const [permissions, setPermissions] = useState<string[]>([])
   const [loading, setLoading] = useState(true)
+  // sessionError 是会话恢复的临时故障说明；非空时展示重试而非登录页。
+  const [sessionError, setSessionError] = useState('')
+  // sessionNonce 是重试计数：每次点击重试 +1，触发下面的 effect 重跑。
+  const [sessionNonce, setSessionNonce] = useState(0)
 
   // 挂载时恢复会话：本地有令牌才去后端确认有效性。
   useEffect(() => {
@@ -66,6 +82,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setLoading(false)
       return
     }
+    setSessionError('')
     fetchMe()
       .then((me) => {
         if (cancelled) {
@@ -76,12 +93,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setIsPlatformAdmin(me.is_platform_admin)
         setPermissions(me.permissions ?? [])
       })
-      .catch(() => {
-        // 令牌失效：清掉本地残留，重新回到登录态。
+      .catch((err) => {
+        // WHY 要区分错误类型（这是本轮实测踩到的坑）：
+        //
+        //   原来这里对任何错误都 clearSession()，结果是
+        //   「控制面重启 30 秒」这种纯环境抖动，会把用户直接踢回登录页。
+        //   生活化比喻：把「快递员路上堵车」当成「你搬走了」，
+        //   于是二话不说把家搬空了——荒谬但确实这么写。
+        //
+        //   正确判定：只有服务端明确说「令牌无效」（401 业务码）才清会话；
+        //   网络不可达、服务 5xx 属于临时故障，保留令牌并提示重试。
+        //
+        //   NOTE: apiFetch 内部已尝试过刷新令牌，
+        //   走到这里说明刷新也失败了，此时 401 才是真的令牌失效。
+        const isAuthFailure = err instanceof ApiError && err.code === 40100
         if (!cancelled) {
-          clearSession()
-          setUser(null)
-          setPermissions([])
+          if (isAuthFailure) {
+            clearSession()
+            setUser(null)
+            setPermissions([])
+          } else {
+            // 临时故障：保留本地令牌，提示用户重试而不是重新登录。
+            setSessionError(
+              err instanceof Error
+                ? err.message
+                : '控制面暂时无法访问，请稍后重试',
+            )
+          }
         }
       })
       .finally(() => {
@@ -92,6 +130,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true
     }
+  }, [sessionNonce])
+
+  // reloadSession 重新拉取会话（重试按钮用）。
+  const reloadSession = useCallback(() => {
+    setLoading(true)
+    setSessionNonce((n) => n + 1)
   }, [])
 
   const login = useCallback(
@@ -108,6 +152,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setTenantId(me.tenant_id)
       setIsPlatformAdmin(me.is_platform_admin)
       setPermissions(me.permissions ?? [])
+      // 登录成功：清掉此前的临时故障提示。
+      setSessionError('')
     },
     [],
   )
@@ -161,6 +207,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       isPlatformAdmin,
       permissions,
       loading,
+      sessionError,
+      reloadSession,
       login,
       setSessionFromTokens,
       logout,
@@ -172,6 +220,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       isPlatformAdmin,
       permissions,
       loading,
+      sessionError,
+      reloadSession,
       login,
       setSessionFromTokens,
       logout,

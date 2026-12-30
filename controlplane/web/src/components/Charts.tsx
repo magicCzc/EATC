@@ -60,7 +60,7 @@ export function LineChart({
   const padBottom = 28
 
   if (labels.length === 0 || series.length === 0) {
-    return <div className="empty">暂无数据</div>
+    return <div className="empty">还没有可展示的数据——所选范围内没有产生记录，换个时间范围试试。</div>
   }
 
   const allValues = series.flatMap((s) => s.values)
@@ -209,7 +209,7 @@ export function BarChart({
   const padBottom = 28
 
   if (labels.length === 0 || values.length === 0) {
-    return <div className="empty">暂无数据</div>
+    return <div className="empty">还没有可展示的数据——所选范围内没有产生记录，换个时间范围试试。</div>
   }
 
   const max = Math.max(...values, 1)
@@ -404,7 +404,7 @@ export function DonutChart({
 }: DonutChartProps) {
   const total = slices.reduce((sum, s) => sum + s.value, 0)
   if (total <= 0) {
-    return <div className="empty">暂无数据</div>
+    return <div className="empty">还没有可展示的数据——所选范围内没有产生记录，换个时间范围试试。</div>
   }
 
   const size = height
@@ -550,7 +550,7 @@ export function StackedAreaChart({
   const padBottom = 28
 
   if (labels.length === 0 || series.length === 0) {
-    return <div className="empty">暂无数据</div>
+    return <div className="empty">还没有可展示的数据——所选范围内没有产生记录，换个时间范围试试。</div>
   }
 
   // 累计值：第 i 层的高度 = 前 i 层之和。
@@ -715,7 +715,7 @@ export function HorizontalBarChart({
   unit = '',
 }: HorizontalBarChartProps) {
   if (items.length === 0) {
-    return <div className="empty">暂无数据</div>
+    return <div className="empty">还没有可展示的数据——所选范围内没有产生记录，换个时间范围试试。</div>
   }
 
   const max = Math.max(...items.map((i) => i.value), 1)

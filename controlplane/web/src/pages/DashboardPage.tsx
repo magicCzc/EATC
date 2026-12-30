@@ -21,6 +21,7 @@ import {
   formatNumber,
   LineChart,
 } from '../components/Charts'
+import CollapsibleAlert from '../components/CollapsibleAlert'
 import { useAsyncData } from '../hooks/useData'
 import { useAuth } from '../auth/AuthContext'
 import {
@@ -31,13 +32,18 @@ import {
 } from '../components/TimeRangePicker'
 
 /**
- * DashboardPage 是总览看板组件。
+ * DashboardPage 是概览看板组件。
  */
 export default function DashboardPage() {
   const { isPlatformAdmin } = useAuth()
   // range 时间范围档位：驱动下方趋势图与模型排行的时间窗口。
-  // NOTE: 顶部四张 KPI 卡片走的是 /overview 接口，契约固定为 24 小时口径，
-  // 不随此处变化——卡片标签里写明了「24 小时」，避免口径混淆。
+  //
+  // IMPORTANT 口径纪律（避免用户看不懂数字对应哪段时间）：
+  //   顶部 KPI 卡片走 /overview 接口，契约固定为「最近 24 小时」，
+  //   不随此处变化。因此：
+  //   1. 卡片标题统一写「最近 24 小时 …」，不再混用「24 小时」与「最近 7 天」；
+  //   2. 时间选择器移到趋势图卡片内部标题行——
+  //      它只作用于趋势与排行，放在页面顶部会让人误以为也改了上面的数字。
   const [range, setRange] = useState<TimeRangeKey>('7d')
   const rangeParams = useMemo(() => timeRangeParams(range), [range])
 
@@ -123,9 +129,9 @@ export default function DashboardPage() {
   if (loading) {
     return (
       <div>
-        <h1 className="page-title">总览看板</h1>
+        <h1 className="page-title">概览看板</h1>
         <p className="page-desc">
-          企业级 AI 流量中心的实时运行视图，所有指标来自网关侧真实埋点数据。
+          先看请求数与成功率，再看钱花在哪——数字全部来自网关真实调用记录。
         </p>
         <div className="grid grid-stats">
           {Array.from({ length: 6 }, (_, i) => (
@@ -162,113 +168,135 @@ export default function DashboardPage() {
 
   return (
     <div>
-      <h1 className="page-title">总览看板</h1>
+      <h1 className="page-title">概览看板</h1>
       <p className="page-desc">
-        企业级 AI 流量中心的实时运行视图，所有指标来自网关侧真实埋点数据。
+        先看请求数与成功率，再看钱花在哪——数字全部来自网关真实调用记录。
       </p>
 
-      {/* 未配价模型黄条：成本核算断链的第一现场提醒 */}
+      {/* 未配价模型告警：结论先行，明细折叠，一键直达处理入口。
+          WHY 要折叠：17 个模型 ID 平铺出来是一坨乱码，
+          反而把「有 17 件事要做」这个结论淹没了。 */}
       {isPlatformAdmin && unpricedModels.length > 0 && (
-        <div className="alert" style={{ marginBottom: 16 }}>
-          <strong>⚠ {unpricedModels.length} 个模型尚未配置价格：</strong>
-          {unpricedModels.join('、')}
-          。这些模型的调用成本无法核算——
-          <a href="/supply">前往「模型与供给」补配价格版本</a>。
-        </div>
+        <CollapsibleAlert
+          tone="warn"
+          title={`${unpricedModels.length} 个模型尚未配置价格`}
+          detail="这些模型的调用成本无法核算，账单会偏低。"
+          action={{ label: '前往补配价格', href: '/supply' }}
+          items={unpricedModels}
+        />
       )}
 
-      {/* 时间范围选择器：只作用于下方趋势图与模型排行，KPI 卡片仍为 24 小时口径。 */}
-      <div className="toolbar">
-        <TimeRangePicker value={range} onChange={setRange} />
-        <div className="spacer" />
-        <span className="page-desc" style={{ margin: 0 }}>
-          下方趋势与排行：{presetByKey(range).desc}
-        </span>
-      </div>
+      {/* KPI 分两层：上排是「今天怎么样」（业务指标，主），
+          下排是「有多少资源」（资产盘点，次）。
+          WHY 要分层：原来 6 张卡同权重，
+          「部署实例 0 个」和「请求数 110」看起来一样重要，用户抓不到重点。 */}
+      <div className="stat-section">
+        <div className="stat-section-title">今天的经营状况（最近 24 小时）</div>
+        <div className="grid grid-stats">
+          <div className="stat primary">
+            <div className="stat-label">请求数</div>
+            <div className="stat-value">
+              {formatNumber(overview?.request_count_24h ?? 0)}
+            </div>
+            <div className="stat-hint">
+              失败 {formatNumber(overview?.error_count_24h ?? 0)} 次 · 成功率{' '}
+              {successRate.toFixed(1)}%
+            </div>
+          </div>
 
-      <div className="grid grid-stats">
-        <div className="stat">
-          <div className="stat-label">24 小时请求数</div>
-          <div className="stat-value">
-            {formatNumber(overview?.request_count_24h ?? 0)}
+          <div className="stat primary">
+            <div className="stat-label">花费</div>
+            <div className="stat-value">
+              {formatCents(overview?.cost_amount_24h ?? 0)}
+            </div>
+            <div className="stat-hint">按已落库的价格版本核算</div>
           </div>
-          <div className="stat-hint">
-            失败 {formatNumber(overview?.error_count_24h ?? 0)} 次 · 成功率{' '}
-            {successRate.toFixed(1)}%
-          </div>
-        </div>
 
-        <div className="stat">
-          <div className="stat-label">24 小时 Token 总量</div>
-          <div className="stat-value">
-            {formatNumber(overview?.token_count_24h ?? 0)}
-          </div>
-          <div className="stat-hint">
-            平均延迟 {overview?.avg_latency_ms_24h ?? 0} ms
-          </div>
-        </div>
-
-        <div className="stat">
-          <div className="stat-label">24 小时成本</div>
-          <div className="stat-value">
-            {formatCents(overview?.cost_amount_24h ?? 0)}
-          </div>
-          <div className="stat-hint">按已落库的价格版本核算</div>
-        </div>
-
-        <div className="stat">
-          <div className="stat-label">企业 / 用户</div>
-          <div className="stat-value">
-            {overview?.tenant_count ?? 0}
-            <span className="stat-unit">家</span>
-          </div>
-          <div className="stat-hint">注册用户 {overview?.user_count ?? 0} 人</div>
-        </div>
-
-        <div className="stat">
-          <div className="stat-label">策略 / 已发布</div>
-          <div className="stat-value">
-            {overview?.policy_count ?? 0}
-            <span className="stat-unit">条</span>
-          </div>
-          <div className="stat-hint">
-            已发布 {overview?.published_policy_count ?? 0} 条
-          </div>
-        </div>
-
-        <div className="stat">
-          <div className="stat-label">模型 / 部署实例</div>
-          <div className="stat-value">
-            {overview?.model_count ?? 0}
-            <span className="stat-unit">个</span>
-          </div>
-          <div className="stat-hint">
-            部署实例 {overview?.deployment_count ?? 0} 个
+          <div className="stat primary">
+            <div className="stat-label">Token 消耗</div>
+            <div className="stat-value">
+              {formatNumber(overview?.token_count_24h ?? 0)}
+            </div>
+            <div className="stat-hint">
+              平均延迟 {overview?.avg_latency_ms_24h ?? 0} ms
+            </div>
           </div>
         </div>
       </div>
 
+      <div className="stat-section">
+        <div className="stat-section-title">已接入的资源规模</div>
+        <div className="grid grid-stats">
+          <div className="stat">
+            <div className="stat-label">接入的企业</div>
+            <div className="stat-value">
+              {overview?.tenant_count ?? 0}
+              <span className="stat-unit">家</span>
+            </div>
+            <div className="stat-hint">注册用户 {overview?.user_count ?? 0} 人</div>
+          </div>
+
+          <div className="stat">
+            <div className="stat-label">已生效的访问策略</div>
+            <div className="stat-value">
+              {overview?.policy_count ?? 0}
+              <span className="stat-unit">条</span>
+            </div>
+            <div className="stat-hint">
+              其中已发布 {overview?.published_policy_count ?? 0} 条
+            </div>
+          </div>
+
+          <div className="stat">
+            <div className="stat-label">已接入的模型</div>
+            <div className="stat-value">
+              {overview?.model_count ?? 0}
+              <span className="stat-unit">个</span>
+            </div>
+            <div className="stat-hint">
+              部署实例 {overview?.deployment_count ?? 0} 个
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 趋势与排行：时间选择器放在这两张卡片的标题行里。
+          WHY 放这里：它只影响这两张图，放在页面顶部会让人
+          误以为上面的 KPI 数字也跟着变——这就是原来「三套时间口径同屏」的根源。 */}
       <div className="grid grid-2">
         <div className="card">
-          <div className="card-title">请求趋势</div>
+          <div className="card-title-row">
+            <div className="card-title">请求趋势</div>
+            <TimeRangePicker value={range} onChange={setRange} />
+          </div>
+          <div className="card-subtitle">
+            {presetByKey(range).desc} · 每日一个数据点
+          </div>
           <LineChart
             labels={trend.labels}
             series={[
-              { name: '请求数', color: '#8b5cf6', values: trend.requests },
-              { name: 'Token 数', color: '#22d3ee', values: trend.tokens },
+              { name: '请求数', color: '#2f5fe0', values: trend.requests },
+              { name: 'Token 数', color: '#0e9488', values: trend.tokens },
             ]}
           />
         </div>
 
         <div className="card">
-          <div className="card-title">模型调用排行</div>
+          <div className="card-title-row">
+            <div className="card-title">哪些模型被调用得最多</div>
+          </div>
+          <div className="card-subtitle">
+            同一时间窗口内，按调用次数排序
+          </div>
           {modelRank.length === 0 ? (
-            <div className="empty">暂无调用数据</div>
+            <div className="empty">
+              还没有调用记录。等业务方用密钥发过请求后，这里会显示排名。
+            </div>
           ) : (
             <BarChart
               labels={modelRank.map((m) => m.slug || '(未指定)')}
               values={modelRank.map((m) => m.count)}
-              color="#6366f1"
+              color="#2f5fe0"
             />
           )}
         </div>
